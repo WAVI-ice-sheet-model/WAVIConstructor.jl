@@ -231,7 +231,8 @@ function setup_wavi_data(params; output_path = "outputs", edge = 3, output_forma
     # Write output files in the requested format(s)
     write_output(
         Gh, Gu, Gv, output_path; format = fmt,
-        epsg = epsg(get(params, :bed_source, BedMachineV3()))
+        epsg = epsg(get(params, :bed_source, BedMachineV3())),
+        time = get(params, :time, nothing)
     )
 
     return Gh, Gu, Gv, Gc

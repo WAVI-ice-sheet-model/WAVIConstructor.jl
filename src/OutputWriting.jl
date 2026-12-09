@@ -90,6 +90,29 @@ function _collect_all_fields(Gh, Gu, Gv)
     return vcat(_collect_h_fields(Gh), _collect_u_fields(Gu), _collect_v_fields(Gv))
 end
 
+"""
+    _time_bounds(time)
+
+Start and end of the period `time` covers: one month (`Date`), or a timeframe
+(`(first, last)` months, both included). The end is the first day after the period,
+as CF bounds expect.
+"""
+function _time_bounds(time)
+    first_time, last_time = time isa Tuple ? time : (time, time)
+    return firstdayofmonth(first_time), firstdayofmonth(last_time) + Month(1)
+end
+
+"""
+    _time_label(time)
+
+Readable form of `time` for the `time_selection` attribute: `"2015-07"`, or
+`"2014-01 to 2016-12"` for a timeframe.
+"""
+function _time_label(time)
+    month_label(t) = Dates.format(t, "yyyy-mm")
+    return time isa Tuple ? "$(month_label(time[1])) to $(month_label(time[2]))" : month_label(time)
+end
+
 # ── Binary writing ────────────────────────────────────────────────────
 
 """
@@ -132,7 +155,8 @@ end
 
 """
     write_netcdf_file(Gh, Gu, Gv, output_path;
-                      filename = "wavi_input.nc", overwrite = false, epsg = 3031)
+                      filename = "wavi_input.nc", overwrite = false,
+                      epsg = 3031, time = nothing)
 
 Write all clipped data to a single CF-compliant NetCDF-4 file with full
 metadata (units, long names, coordinate variables, global attributes).
@@ -144,12 +168,16 @@ metadata (units, long names, coordinate variables, global attributes).
 - `overwrite`: If `true`, overwrite an existing file (default `false`).
 - `epsg`: EPSG code of the grid's projection, written to the `projection` attribute
   (default `3031`). Must be a key of `_PROJECTION_NAMES`.
+- `time`: The chosen time, as in `ConstructorParams` (a `Date` for one month, or a
+  `(first, last)` tuple of months), or `nothing` for no time information (default).
 
 # Metadata included
 - **Global attributes**: Conventions, title, source software, creation date,
-  grid spacing, domain origin, basin IDs used, projection.
-- **Coordinate variables**: `x`, `y` (from the clipped H-grid), and `sigma`
-  (if temperature data is present).
+  grid spacing, domain origin, basin IDs used, projection, and `time_selection`
+  (if `time` is given).
+- **Coordinate variables**: `x`, `y` (from the clipped H-grid), `sigma`
+  (if temperature data is present), and a scalar `time` at the middle of the
+  chosen period with `time_bnds` (if `time` is given).
 - **Per-variable attributes**: `long_name`, `units`, `standard_name` (where
   applicable), and `_FillValue = -9999.0`.
 """
@@ -157,7 +185,8 @@ function write_netcdf_file(
         Gh, Gu, Gv, output_path;
         filename::String = "wavi_input.nc",
         overwrite::Bool = false,
-        epsg::Integer = 3031
+        epsg::Integer = 3031,
+        time::Union{Nothing, Date, Tuple{Date, Date}} = nothing
     )
     mkpath(output_path)
     filepath = joinpath(output_path, filename)
@@ -205,6 +234,9 @@ function write_netcdf_file(
             ds.attrib["basin_ids"] = basin_str
         end
         ds.attrib["projection"] = "$(_PROJECTION_NAMES[epsg]) (EPSG:$(epsg))"
+        if time !== nothing
+            ds.attrib["time_selection"] = _time_label(time)
+        end
         ds.attrib["fill_value_convention"] = "-9999.0 used for masked / missing values"
 
         # — H-grid dimensions & coordinate variables —
@@ -260,6 +292,20 @@ function write_netcdf_file(
             svar.attrib["positive"] = "down"
             svar.attrib["standard_name"] = "land_ice_sigma_coordinate"
             svar[:] = Gh.levels.sigma_full
+        end
+
+        # — Time (scalar coordinate at the middle of the chosen period) —
+        if time !== nothing
+            start, stop = _time_bounds(time)
+            time_units = ["units" => "days since 1970-01-01", "calendar" => "standard"]
+            defDim(ds, "nv", 2)
+            tvar = defVar(
+                ds, "time", Float64, ();
+                attrib = [time_units; "standard_name" => "time"; "bounds" => "time_bnds"]
+            )
+            tvar[] = start + Day(Dates.value(stop - start) ÷ 2)
+            bvar = defVar(ds, "time_bnds", Float64, ("nv",); attrib = time_units)
+            bvar[:] = [start, stop]
         end
 
         fill_val = -9999.0
@@ -323,7 +369,8 @@ end
 # ── Unified dispatcher ────────────────────────────────────────────────
 
 """
-    write_output(Gh, Gu, Gv, output_path; format=:bin, nc_filename="wavi_input.nc", epsg=3031)
+    write_output(Gh, Gu, Gv, output_path; format=:bin, nc_filename="wavi_input.nc",
+                epsg=3031, time=nothing)
 
 Write WAVI model input data in the requested format.
 
@@ -335,6 +382,8 @@ Write WAVI model input data in the requested format.
 - `nc_filename`: Name of the NetCDF file (default `"wavi_input.nc"`).
 - `epsg`: EPSG code of the grid's projection, passed to the NetCDF writer
   (default `3031`). Not used for binary output, which has no metadata.
+- `time`: The chosen time, passed to the NetCDF writer (default `nothing`).
+  Not used for binary output.
 
 """
 function write_output(
@@ -342,6 +391,7 @@ function write_output(
         format::Symbol = :bin,
         nc_filename::String = "wavi_input.nc",
         epsg::Integer = 3031,
+        time::Union{Nothing, Date, Tuple{Date, Date}} = nothing,
     )
     if format ∉ (:bin, :netcdf, :both)
         error("Unknown output format :$format — expected :bin, :netcdf, or :both")
@@ -356,7 +406,8 @@ function write_output(
             Gh, Gu, Gv, output_path;
             filename = nc_filename,
             overwrite = true,
-            epsg = epsg
+            epsg = epsg,
+            time = time
         )
     end
 end
