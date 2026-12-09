@@ -6,12 +6,14 @@
 #   2. Define `default_path(::MySource) = "path/to/default/file"`
 #   3. Implement `load_data(::MySource, file::String)` in DataLoading.jl
 #      returning the category's standard NamedTuple shape.
+#   4. Bed sources: define `epsg(::MySource)`. Sources with a time dimension:
+#      define `time_by(::MySource)` (`:month` or `:year`).
 #   No if/else changes anywhere.
 
 module DataSources
 
 export DataSource, SourceConfig, default_path
-export region_names, basin_numbers, epsg
+export region_names, basin_numbers, epsg, time_by
 # Category abstract types
 export BedSource, SurfaceTempSource, TemperatureSource, VelocitySource
 export AccumulationSource, DhDtSource, BasinSource
@@ -72,6 +74,14 @@ NoData has no file path.
 """
 default_path(::NoData) = ""
 
+"""
+    time_by(source)
+
+How a source matches the chosen `time`: `:month` (the chosen months) or `:year`
+(whole years). `nothing` (the default) for static sources, which ignore `time`.
+"""
+time_by(::DataSource) = nothing
+
 # ── Concrete singletons ──────────────────────────────────────────────
 
 """BedMachine Antarctica v3 bed topography."""
@@ -91,6 +101,7 @@ default_path(::ALBMAPv1) = "Data/ALBMAPv1.nc"
 """CARRA2 monthly skin temperature (Copernicus), as mean annual surface temperature."""
 struct CARRA2SkinTemp <: SurfaceTempSource end
 default_path(::CARRA2SkinTemp) = "Data/carra_skin_temp_1985_2025_monthly_greenland.nc"
+time_by(::CARRA2SkinTemp) = :year
 
 """Frank 3-D temperature field (.mat)."""
 struct FrankTemps <: TemperatureSource end
@@ -115,6 +126,7 @@ default_path(::ArthernAccumulation) = "Data/amsr_accumulation_map.txt"
 """CISSEMBEL surface mass balance (DMI, ERA5-HCLIM forcing): folder of yearly files."""
 struct CISSEMBEL <: AccumulationSource end
 default_path(::CISSEMBEL) = "Data/CISSEMBEL"
+time_by(::CISSEMBEL) = :month
 
 """Smith et al. 2020 dh/dt elevation-change rates."""
 struct SmithDhdt <: DhDtSource end
@@ -123,6 +135,7 @@ default_path(::SmithDhdt) = "Data/Smith_2020_dhdt"
 """ESA CCI Greenland surface elevation change (DTU), 5-year windows moving yearly."""
 struct ESACCIDhdt <: DhDtSource end
 default_path(::ESACCIDhdt) = "Data/CCI_GrIS_RA_SEC_5km_Vers3.0_20240531.nc"
+time_by(::ESACCIDhdt) = :year
 
 """Zwally drainage basins."""
 struct ZwallyBasins <: BasinSource end

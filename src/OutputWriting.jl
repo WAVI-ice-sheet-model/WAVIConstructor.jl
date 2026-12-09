@@ -5,6 +5,7 @@ module OutputWriting
 
 using NCDatasets
 using Dates
+using WAVIConstructor.DataSources: time_by
 
 export write_output, write_binary_files, write_netcdf_file
 
@@ -113,6 +114,42 @@ function _time_label(time)
     return time isa Tuple ? "$(month_label(time[1])) to $(month_label(time[2]))" : month_label(time)
 end
 
+"""
+    _time_coverage(time, by)
+
+The months a source used for the chosen `time`: the chosen months for `by = :month`,
+widened to whole years for `by = :year`. Formatted like `_time_label`.
+"""
+function _time_coverage(time, by::Symbol)
+    first_time, last_time = time isa Tuple ? time : (time, time)
+    if by == :year
+        first_time, last_time = Date(year(first_time), 1), Date(year(last_time), 12)
+    elseif by != :month
+        error("time_by must be :month or :year, got :$(by)")
+    end
+    return first_time == last_time ? _time_label(first_time) : _time_label((first_time, last_time))
+end
+
+"""
+    _add_time_attributes!(var, name, time, variable_sources)
+
+If output variable `name` comes from a time-dependent source, link it to the scalar `time`
+coordinate and record how that source used the chosen time. Static variables and output
+without `time` are left unchanged.
+"""
+function _add_time_attributes!(var, name, time, variable_sources)
+    time === nothing && return
+    source = get(variable_sources, name, nothing)
+    source === nothing && return
+    by = time_by(source)
+    by === nothing && return
+    var.attrib["coordinates"] = "time"
+    var.attrib["cell_methods"] = "time: mean"
+    var.attrib["time_coverage"] = _time_coverage(time, by)
+    var.attrib["source"] = string(nameof(typeof(source)))
+    return
+end
+
 # ── Binary writing ────────────────────────────────────────────────────
 
 """
@@ -156,7 +193,7 @@ end
 """
     write_netcdf_file(Gh, Gu, Gv, output_path;
                       filename = "wavi_input.nc", overwrite = false,
-                      epsg = 3031, time = nothing)
+                      epsg = 3031, time = nothing, variable_sources = Dict())
 
 Write all clipped data to a single CF-compliant NetCDF-4 file with full
 metadata (units, long names, coordinate variables, global attributes).
@@ -170,6 +207,8 @@ metadata (units, long names, coordinate variables, global attributes).
   (default `3031`). Must be a key of `_PROJECTION_NAMES`.
 - `time`: The chosen time, as in `ConstructorParams` (a `Date` for one month, or a
   `(first, last)` tuple of months), or `nothing` for no time information (default).
+- `variable_sources`: Which source made each output variable, by name
+  (e.g. `"accumulation_data" => CISSEMBEL()`). Default: none.
 
 # Metadata included
 - **Global attributes**: Conventions, title, source software, creation date,
@@ -179,14 +218,17 @@ metadata (units, long names, coordinate variables, global attributes).
   (if temperature data is present), and a scalar `time` at the middle of the
   chosen period with `time_bnds` (if `time` is given).
 - **Per-variable attributes**: `long_name`, `units`, `standard_name` (where
-  applicable), and `_FillValue = -9999.0`.
+  applicable), and `_FillValue = -9999.0`. Variables from a time-dependent source
+  (if `time` is given) also get `coordinates = "time"`, `cell_methods = "time: mean"`,
+  `time_coverage` (the months that source used) and `source` (the source's name).
 """
 function write_netcdf_file(
         Gh, Gu, Gv, output_path;
         filename::String = "wavi_input.nc",
         overwrite::Bool = false,
         epsg::Integer = 3031,
-        time::Union{Nothing, Date, Tuple{Date, Date}} = nothing
+        time::Union{Nothing, Date, Tuple{Date, Date}} = nothing,
+        variable_sources::AbstractDict = Dict{String, Any}()
     )
     mkpath(output_path)
     filepath = joinpath(output_path, filename)
@@ -319,6 +361,7 @@ function write_netcdf_file(
             if std_name !== nothing
                 v.attrib["standard_name"] = std_name
             end
+            _add_time_attributes!(v, name, time, variable_sources)
             v[:, :] = Float64.(data)
         end
 
@@ -331,6 +374,7 @@ function write_netcdf_file(
             if std_name !== nothing
                 v.attrib["standard_name"] = std_name
             end
+            _add_time_attributes!(v, name, time, variable_sources)
             v[:, :] = Float64.(data)
         end
 
@@ -343,6 +387,7 @@ function write_netcdf_file(
             if std_name !== nothing
                 v.attrib["standard_name"] = std_name
             end
+            _add_time_attributes!(v, name, time, variable_sources)
             v[:, :] = Float64.(data)
         end
 
@@ -355,6 +400,7 @@ function write_netcdf_file(
             tvar.attrib["long_name"] = "Ice temperature"
             tvar.attrib["units"] = "K"
             tvar.attrib["standard_name"] = "land_ice_temperature"
+            _add_time_attributes!(tvar, "temperature", time, variable_sources)
             tvar[:, :, :] = Float64.(Gh.levels.temperature_clip)
         end
 
@@ -370,7 +416,7 @@ end
 
 """
     write_output(Gh, Gu, Gv, output_path; format=:bin, nc_filename="wavi_input.nc",
-                epsg=3031, time=nothing)
+                epsg=3031, time=nothing, variable_sources=Dict())
 
 Write WAVI model input data in the requested format.
 
@@ -384,7 +430,9 @@ Write WAVI model input data in the requested format.
   (default `3031`). Not used for binary output, which has no metadata.
 - `time`: The chosen time, passed to the NetCDF writer (default `nothing`).
   Not used for binary output.
-
+- `variable_sources`: Which source made each output variable, by name
+  (e.g. `"accumulation_data" => CISSEMBEL()`), passed to the NetCDF writer.
+  Not used for binary output.
 """
 function write_output(
         Gh, Gu, Gv, output_path;
@@ -392,6 +440,7 @@ function write_output(
         nc_filename::String = "wavi_input.nc",
         epsg::Integer = 3031,
         time::Union{Nothing, Date, Tuple{Date, Date}} = nothing,
+        variable_sources::AbstractDict = Dict{String, Any}(),
     )
     if format ∉ (:bin, :netcdf, :both)
         error("Unknown output format :$format — expected :bin, :netcdf, or :both")
@@ -407,7 +456,8 @@ function write_output(
             filename = nc_filename,
             overwrite = true,
             epsg = epsg,
-            time = time
+            time = time,
+            variable_sources = variable_sources
         )
     end
 end

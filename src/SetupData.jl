@@ -8,7 +8,7 @@ using Interpolations
 using WAVIConstructor.InitBedMachine: init_bedmachine
 using WAVIConstructor.DomainSelection: select_domain_wavi
 using WAVIConstructor.ParamHelpers: ConstructorParams, to_dict
-using WAVIConstructor.DataSources: epsg, BedMachineV3, NoData
+using WAVIConstructor.DataSources: epsg, BedMachineV3, NoData, SurfaceTempColumn
 using WAVIConstructor.OutputWriting: write_output
 
 export setup_wavi_data
@@ -228,11 +228,27 @@ function setup_wavi_data(params; output_path = "outputs", edge = 3, output_forma
         :netcdf
     end
 
+    # Which source made each time-dependent output variable (for its time metadata).
+    # The SurfaceTempColumn placeholder takes its values from the surface temperature source.
+    temperature_source = get(params, :temperature_source, NoData())
+    if temperature_source isa SurfaceTempColumn
+        temperature_source = get(params, :surface_temp_source, NoData())
+    end
+    velocity_source = get(params, :velocity_source, NoData())
+    variable_sources = Dict(
+        "accumulation_data" => get(params, :accumulation_source, NoData()),
+        "dhdt_data" => get(params, :dhdt_source, NoData()),
+        "temperature" => temperature_source,
+        "udata" => velocity_source,
+        "vdata" => velocity_source,
+    )
+
     # Write output files in the requested format(s)
     write_output(
         Gh, Gu, Gv, output_path; format = fmt,
         epsg = epsg(get(params, :bed_source, BedMachineV3())),
-        time = get(params, :time, nothing)
+        time = get(params, :time, nothing),
+        variable_sources = variable_sources
     )
 
     return Gh, Gu, Gv, Gc
