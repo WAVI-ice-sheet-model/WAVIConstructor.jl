@@ -11,7 +11,7 @@
 module DataSources
 
 export DataSource, SourceConfig, default_path
-export region_names, basin_numbers
+export region_names, basin_numbers, epsg
 # Category abstract types
 export BedSource, SurfaceTempSource, TemperatureSource, VelocitySource
 export AccumulationSource, DhDtSource, BasinSource
@@ -77,10 +77,12 @@ default_path(::NoData) = ""
 """BedMachine Antarctica v3 bed topography."""
 struct BedMachineV3 <: BedSource end
 default_path(::BedMachineV3) = "Data/BedMachineAntarctica-v3.nc"
+epsg(::BedMachineV3) = 3031
 
 """BedMachine Greenland v7 bed topography."""
 struct BedMachineGreenland <: BedSource end
 default_path(::BedMachineGreenland) = "Data/BedMachineGreenland-v7.nc"
+epsg(::BedMachineGreenland) = 3413
 
 """ALBMAP v1 Antarctic mean-annual surface temperature."""
 struct ALBMAPv1 <: SurfaceTempSource end

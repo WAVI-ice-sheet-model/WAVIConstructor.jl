@@ -34,6 +34,11 @@ const _V_GRID_VARS = [
     ("v_iszero", "Velocity zero mask (y-component)", "1", nothing),
 ]
 
+const _PROJECTION_NAMES = Dict(
+    3031 => "Antarctic Polar Stereographic",
+    3413 => "NSIDC Sea Ice Polar Stereographic North",
+)
+
 # ── Helpers ───────────────────────────────────────────────────────────
 
 const _H_FIELD_MAP = Dict(
@@ -127,7 +132,7 @@ end
 
 """
     write_netcdf_file(Gh, Gu, Gv, output_path;
-                      filename = "wavi_input.nc")
+                      filename = "wavi_input.nc", overwrite = false, epsg = 3031)
 
 Write all clipped data to a single CF-compliant NetCDF-4 file with full
 metadata (units, long names, coordinate variables, global attributes).
@@ -137,10 +142,12 @@ metadata (units, long names, coordinate variables, global attributes).
 - `output_path`: Directory in which the file will be created.
 - `filename`: Name of the NetCDF file (default `"wavi_input.nc"`).
 - `overwrite`: If `true`, overwrite an existing file (default `false`).
+- `epsg`: EPSG code of the grid's projection, written to the `projection` attribute
+  (default `3031`). Must be a key of `_PROJECTION_NAMES`.
 
 # Metadata included
 - **Global attributes**: Conventions, title, source software, creation date,
-  grid spacing, domain origin, basin IDs used.
+  grid spacing, domain origin, basin IDs used, projection.
 - **Coordinate variables**: `x`, `y` (from the clipped H-grid), and `sigma`
   (if temperature data is present).
 - **Per-variable attributes**: `long_name`, `units`, `standard_name` (where
@@ -149,7 +156,8 @@ metadata (units, long names, coordinate variables, global attributes).
 function write_netcdf_file(
         Gh, Gu, Gv, output_path;
         filename::String = "wavi_input.nc",
-        overwrite::Bool = false
+        overwrite::Bool = false,
+        epsg::Integer = 3031
     )
     mkpath(output_path)
     filepath = joinpath(output_path, filename)
@@ -196,7 +204,7 @@ function write_netcdf_file(
             basin_str = join(Int.(basin_ids_present), ", ")
             ds.attrib["basin_ids"] = basin_str
         end
-        ds.attrib["projection"] = "Antarctic Polar Stereographic (EPSG:3031)"
+        ds.attrib["projection"] = "$(_PROJECTION_NAMES[epsg]) (EPSG:$(epsg))"
         ds.attrib["fill_value_convention"] = "-9999.0 used for masked / missing values"
 
         # — H-grid dimensions & coordinate variables —
@@ -315,7 +323,7 @@ end
 # ── Unified dispatcher ────────────────────────────────────────────────
 
 """
-    write_output(Gh, Gu, Gv, output_path; format=:bin, nc_filename="wavi_input.nc")
+    write_output(Gh, Gu, Gv, output_path; format=:bin, nc_filename="wavi_input.nc", epsg=3031)
 
 Write WAVI model input data in the requested format.
 
@@ -325,12 +333,15 @@ Write WAVI model input data in the requested format.
   - `:netcdf` — single CF-compliant NetCDF-4 file.
   - `:both`   — write both formats side by side.
 - `nc_filename`: Name of the NetCDF file (default `"wavi_input.nc"`).
+- `epsg`: EPSG code of the grid's projection, passed to the NetCDF writer
+  (default `3031`). Not used for binary output, which has no metadata.
 
 """
 function write_output(
         Gh, Gu, Gv, output_path;
         format::Symbol = :bin,
         nc_filename::String = "wavi_input.nc",
+        epsg::Integer = 3031,
     )
     if format ∉ (:bin, :netcdf, :both)
         error("Unknown output format :$format — expected :bin, :netcdf, or :both")
@@ -344,7 +355,8 @@ function write_output(
         write_netcdf_file(
             Gh, Gu, Gv, output_path;
             filename = nc_filename,
-            overwrite = true
+            overwrite = true,
+            epsg = epsg
         )
     end
 end

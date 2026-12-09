@@ -8,7 +8,7 @@ using Interpolations
 using WAVIConstructor.InitBedMachine: init_bedmachine
 using WAVIConstructor.DomainSelection: select_domain_wavi
 using WAVIConstructor.ParamHelpers: ConstructorParams, to_dict
-using WAVIConstructor.DataSources: BedMachineV3, NoData
+using WAVIConstructor.DataSources: epsg, BedMachineV3, NoData
 using WAVIConstructor.OutputWriting: write_output
 
 export setup_wavi_data
@@ -229,7 +229,10 @@ function setup_wavi_data(params; output_path = "outputs", edge = 3, output_forma
     end
 
     # Write output files in the requested format(s)
-    write_output(Gh, Gu, Gv, output_path; format = fmt)
+    write_output(
+        Gh, Gu, Gv, output_path; format = fmt,
+        epsg = epsg(get(params, :bed_source, BedMachineV3()))
+    )
 
     return Gh, Gu, Gv, Gc
 end
