@@ -248,14 +248,15 @@ function load_data(::BISICLESTemps, filename::String; scale_xy::Real = 1000)
 end
 
 """
-    load_data(::MEaSUREs, filename::String)
+    load_data(::MEaSUREs, filename::String; time = nothing)
 
-Load ice-velocity data from a MEaSUREs NetCDF file.
+Load ice-velocity data from a MEaSUREs NetCDF file. `time` is not used: the map has no
+time dimension.
 
 # Returns
 A `NamedTuple`: `(xx, yy, vx, vy)`
 """
-function load_data(::MEaSUREs, filename::String)
+function load_data(::MEaSUREs, filename::String; time = nothing)
     ds = NCDataset(filename)
     try
         Measures_x = Array(ds["x"])

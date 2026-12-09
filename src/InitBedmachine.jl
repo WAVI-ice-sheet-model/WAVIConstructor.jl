@@ -293,8 +293,8 @@ function load_velocity_data(Gu, Gv, Gh, params)
     sub_samp = get(params, :sub_samp, 8)
 
     vel_source = get(params, :velocity_source, MEaSUREs())
-    vel_file = get(params, :velocity_file, default_path(MEaSUREs()))
-    vel_data = load_data(vel_source, vel_file)
+    vel_file = get(params, :velocity_file, default_path(vel_source))
+    vel_data = load_data(vel_source, vel_file; time = get(params, :time, nothing))
 
     if vel_data !== nothing
         vx = vel_data.vx
