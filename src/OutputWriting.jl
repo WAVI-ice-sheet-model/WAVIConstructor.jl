@@ -6,6 +6,7 @@ module OutputWriting
 using NCDatasets
 using Dates
 using WAVIConstructor.DataSources: time_by
+using WAVIConstructor.DataLoading: annual_window
 
 export write_output, write_binary_files, write_netcdf_file
 
@@ -118,14 +119,17 @@ end
     _time_coverage(time, by)
 
 The months a source used for the chosen `time`: the chosen months for `by = :month`,
-widened to whole years for `by = :year`. Formatted like `_time_label`.
+widened to whole calendar years for `by = :year`, the months of `annual_window(time)`
+for `by = :annual`. Formatted like `_time_label`.
 """
 function _time_coverage(time, by::Symbol)
     first_time, last_time = time isa Tuple ? time : (time, time)
     if by == :year
         first_time, last_time = Date(year(first_time), 1), Date(year(last_time), 12)
+    elseif by == :annual
+        (first_time, last_time), _ = annual_window(time)
     elseif by != :month
-        error("time_by must be :month or :year, got :$(by)")
+        error("time_by must be :month, :year or :annual, got :$(by)")
     end
     return first_time == last_time ? _time_label(first_time) : _time_label((first_time, last_time))
 end

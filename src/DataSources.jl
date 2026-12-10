@@ -7,7 +7,7 @@
 #   3. Implement `load_data(::MySource, file::String)` in DataLoading.jl
 #      returning the category's standard NamedTuple shape.
 #   4. Bed sources: define `epsg(::MySource)`. Sources with a time dimension:
-#      define `time_by(::MySource)` (`:month` or `:year`).
+#      define `time_by(::MySource)` (`:month`, `:year` or `:annual`).
 #   No if/else changes anywhere.
 
 module DataSources
@@ -77,8 +77,9 @@ default_path(::NoData) = ""
 """
     time_by(source)
 
-How a source matches the chosen `time`: `:month` (the chosen months) or `:year`
-(whole years). `nothing` (the default) for static sources, which ignore `time`.
+How a source matches the chosen `time`: `:month` (the chosen months), `:year` (whole
+calendar years) or `:annual` (a year around the chosen time, see `annual_window` in
+DataLoading.jl). `nothing` (the default) for static sources, which ignore `time`.
 """
 time_by(::DataSource) = nothing
 
@@ -101,7 +102,7 @@ default_path(::ALBMAPv1) = "Data/ALBMAPv1.nc"
 """CARRA2 monthly skin temperature (Copernicus), as mean annual surface temperature."""
 struct CARRA2SkinTemp <: SurfaceTempSource end
 default_path(::CARRA2SkinTemp) = "Data/carra_skin_temp_1985_2025_monthly_greenland.nc"
-time_by(::CARRA2SkinTemp) = :year
+time_by(::CARRA2SkinTemp) = :annual
 
 """Frank 3-D temperature field (.mat)."""
 struct FrankTemps <: TemperatureSource end
