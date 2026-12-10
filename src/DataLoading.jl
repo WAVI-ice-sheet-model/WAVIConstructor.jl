@@ -7,7 +7,7 @@ using MAT
 using NearestNeighbors
 using Interpolations
 import DelimitedFiles: readdlm
-import Dates: Date, Day, yearmonth, year, daysinmonth
+import Dates: Date, Day, Month, month, yearmonth, year, daysinmonth
 
 using WAVIConstructor.DataSources
 
@@ -60,6 +60,43 @@ function select_time(data, times, time, reduction::Symbol; dim::Integer = ndims(
         weight_sum += w
     end
     return reduction == :mean ? total ./ weight_sum : total
+end
+
+"""
+    annual_window(time)
+
+The months and month weights for an annual mean around `time`, from monthly data:
+
+- Under 12 months (a single month included): widened to one year centred on the chosen
+  months. If the number of added months is odd, one more is added on each side and those
+  two end months count half: 04/2025 → Oct 2024 – Oct 2025, the Octobers at half weight.
+- 12 months or more: exactly the chosen months. Each calendar month counts once, so a
+  month that appears in two years counts half in each: 03/2024–04/2025 → the mean of the
+  12 monthly means, March and April each the mean of their two years.
+
+Every month counts by its number of days.
+
+# Returns
+`((first_month, last_month), weight)`: the months to pass to `select_time` as `time`,
+both included, and the weight function to pass as `weight`.
+"""
+function annual_window(time)
+    first_time, last_time = time isa Tuple ? time : (time, time)
+    first_month = Date(year(first_time), month(first_time))
+    last_month = Date(year(last_time), month(last_time))
+    n = 12 * (year(last_month) - year(first_month)) + month(last_month) - month(first_month) + 1
+    if n < 12
+        extra = 12 - n
+        side = cld(extra, 2)
+        first_month -= Month(side)
+        last_month += Month(side)
+        ends = isodd(extra) ? (yearmonth(first_month), yearmonth(last_month)) : ()
+        weight = t -> yearmonth(t) in ends ? daysinmonth(t) / 2 : daysinmonth(t)
+    else
+        repeats = [count(m -> month(m) == c, first_month:Month(1):last_month) for c in 1:12]
+        weight = t -> daysinmonth(t) / repeats[month(t)]
+    end
+    return (first_month, last_month), weight
 end
 
 # ── Projection ───────────────────────────────────────────────────────
@@ -149,25 +186,26 @@ end
 
 Load CARRA2 monthly skin temperature `skt` (K) as mean annual surface temperature.
 
-`time` is widened to whole years (July 2025 → 2025; 03/2024–04/2025 → 2024–2025), so the
-result is always a mean annual temperature; the whole years must be in the file. Each month
-counts by its number of days. The file has only 2D `latitude`/`longitude`, so the cells are
-projected to EPSG:3413 and returned as scattered points. Cells without data are `NaN`.
+`time` is turned into an annual mean with `annual_window`: under 12 months it is widened
+to one year centred on it (04/2025 → Oct 2024 – Oct 2025); 12 months or more use exactly
+the chosen months, each calendar month counted once. So the result is always a mean
+annual temperature; the months must be in the file.
+The file has only 2D `latitude`/`longitude`, so the cells are projected to EPSG:3413 and
+returned as scattered points. Cells without data are `NaN`.
 
 # Returns
 A `NamedTuple`: `(xx, yy, Tma)`, like ALBMAP.
 """
 function load_data(::CARRA2SkinTemp, filename::String; time = nothing)
-    whole_years = nothing
+    window, weight = nothing, daysinmonth
     if time !== nothing
-        first_time, last_time = time isa Tuple ? time : (time, time)
-        whole_years = (Date(year(first_time), 1), Date(year(last_time), 12))
+        window, weight = annual_window(time)
     end
 
     Tma, lon, lat = NCDataset(filename) do ds
         units = ds["skt"].attrib["units"]
         units == "K" || error("Expected skt in K, got $(units).")
-        select_time(ds["skt"], ds["time"][:], whole_years, :mean; weight = daysinmonth), ds["longitude"][:, :], ds["latitude"][:, :]
+        select_time(ds["skt"], ds["time"][:], window, :mean; weight = weight), ds["longitude"][:, :], ds["latitude"][:, :]
     end
 
     xx, yy = project_lonlat(lon, lat, 3413)
