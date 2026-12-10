@@ -2,11 +2,12 @@ module DataLoading
 
 using ArchGDAL
 using NCDatasets
+using Zarr
 using MAT
 using NearestNeighbors
 using Interpolations
 import DelimitedFiles: readdlm
-import Dates: Date, yearmonth, year
+import Dates: Date, Day, yearmonth, year
 
 using WAVIConstructor.DataSources
 
@@ -284,6 +285,28 @@ function load_data(::MEaSUREs, filename::String; time = nothing)
     end
 end
 
+"""
+    load_data(::MegathonGrIS, path::String; time = nothing)
+
+Load the Leeds monthly Greenland ice velocity (Megathon GrIS v1.0) from a plain Zarr
+store: `vx_myr` and `vy_myr` (m/yr, 100 m), averaged over the chosen `time`.
+
+The store names neither its CRS nor the velocity units: the coordinates fit EPSG:3413
+and the variable names say m/yr. `y` runs north to south. Cells without data are `NaN`;
+a cell missing in any chosen month is `NaN` in the result.
+
+# Returns
+A `NamedTuple`: `(x, y, vx, vy)`, with 1D `x`/`y` of the regular grid.
+"""
+function load_data(::MegathonGrIS, path::String; time = nothing)
+    store = zopen(path)
+    units = store["time"].attrs["units"]
+    startswith(units, "days since ") || error("Expected time in days since a date, got $(units).")
+    times = Date(chopprefix(units, "days since ")) .+ Day.(store["time"][:])
+    vx = select_time(store["vx_myr"], times, time, :mean)
+    vy = select_time(store["vy_myr"], times, time, :mean)
+    return (x = store["x"][:], y = store["y"][:], vx = vx, vy = vy)
+end
 
 """
     geotiff_read_axis_only(filename::String; pixel_subset=nothing, map_subset=nothing)
