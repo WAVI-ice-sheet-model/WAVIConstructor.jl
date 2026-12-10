@@ -16,7 +16,7 @@ export load_data, interpolate_to_grid, interpolate_regular_grid_nearest, interpo
 # ── Time selection ───────────────────────────────────────────────────
 
 """
-    select_time(data, times, time, reduction; dim = ndims(data), by = yearmonth, weight = t -> 1)
+    select_time(data, times, time, reduction; dim = ndims(data), by = yearmonth, weight = t -> 1, gaps = nothing)
 
 Reduce `data` to one field for the chosen `time`, dropping the time dimension `dim`.
 
@@ -27,12 +27,15 @@ Reduce `data` to one field for the chosen `time`, dropping the time dimension `d
 - `by`: what counts as a match: `yearmonth` (default) or `year`.
 - `weight`: the weight of a step from its time (default: every step 1). `:mean` divides by
   the sum of the weights; with `:sum`, each step is multiplied by its weight.
+- `gaps`: `nothing` (default): a cell without data (`missing` or `NaN`) in any step has
+  none in the result. Or `(min_valid, seasons, min_valid_season)` to skip gaps, with
+  `:mean` only: see `_mean_with_gaps`.
 
 No time dimension, or a single step: `data` is used as is. Otherwise every step whose
 `by(t)` lies within the chosen time is read, one step at a time, and reduced. `data` can
 be an array or an NCDatasets variable; only the matching steps are read from disk.
 """
-function select_time(data, times, time, reduction::Symbol; dim::Integer = ndims(data), by = yearmonth, weight = t -> 1)
+function select_time(data, times, time, reduction::Symbol; dim::Integer = ndims(data), by = yearmonth, weight = t -> 1, gaps = nothing)
     reduction in (:mean, :sum) || error("reduction must be :mean or :sum, got :$(reduction)")
     times === nothing && return Array(data)
     length(times) == 1 && return dropdims(Array(data); dims = dim)
@@ -45,6 +48,11 @@ function select_time(data, times, time, reduction::Symbol; dim::Integer = ndims(
     steps = findall(t -> by(first_time) <= by(t) <= by(last_time), times)
     isempty(steps) && error("No time steps between $(first_time) and $(last_time).")
     @info "Using $(length(steps)) time steps, $(times[first(steps)]) to $(times[last(steps)]) ($(reduction))"
+
+    if gaps !== nothing
+        reduction == :mean || error("gaps works only with :mean, got :$(reduction)")
+        return _mean_with_gaps(data, times, steps, dim, weight, gaps)
+    end
 
     total = nothing
     weight_sum = 0
@@ -60,6 +68,61 @@ function select_time(data, times, time, reduction::Symbol; dim::Integer = ndims(
         weight_sum += w
     end
     return reduction == :mean ? total ./ weight_sum : total
+end
+
+"""
+    _mean_with_gaps(data, times, steps, dim, weight, gaps)
+
+The weighted mean over `steps` for `select_time` with `gaps`, skipping steps where a cell
+has no data (`missing` or `NaN`). `gaps` is a NamedTuple:
+
+- `min_valid`: the fraction of all steps a cell needs data in, e.g. `0.75`.
+- `seasons`: months per season, e.g. `(summer = 6:8, winter = (12, 1, 2))`.
+- `min_valid_season`: the fraction of each season's steps a cell needs data in, e.g.
+  `0.5`. Only for seasons with steps in the chosen time.
+
+A cell that meets both is the weighted mean of its steps with data (the weights of those
+steps only); any other cell is `NaN`.
+"""
+function _mean_with_gaps(data, times, steps, dim, weight, gaps)
+    field_size = Tuple(size(data, d) for d in 1:ndims(data) if d != dim)
+    T = float(nonmissingtype(eltype(data)))
+    total = zeros(T, field_size)
+    weight_sum = zeros(T, field_size)
+    n_valid = zeros(Int16, field_size)
+    n_valid_season = [zeros(Int16, field_size) for _ in gaps.seasons]
+    for i in steps
+        step = data[ntuple(d -> d == dim ? i : Colon(), ndims(data))...]
+        seasons_here = [s for (s, season) in enumerate(gaps.seasons) if month(times[i]) in season]
+        _add_step!(total, weight_sum, n_valid, n_valid_season, step, weight(times[i]), seasons_here)
+    end
+
+    keep = n_valid .>= gaps.min_valid * length(steps)
+    for (s, season) in enumerate(gaps.seasons)
+        n = count(i -> month(times[i]) in season, steps)
+        n > 0 && (keep .&= n_valid_season[s] .>= gaps.min_valid_season * n)
+    end
+    return ifelse.(keep, total ./ weight_sum, T(NaN))
+end
+
+"""
+    _add_step!(total, weight_sum, n_valid, n_valid_season, step, w, seasons_here)
+
+Add one step to the running sums of `_mean_with_gaps`, cell by cell, skipping cells
+without data. In its own function so Julia compiles the loop for `step`'s actual type.
+"""
+function _add_step!(total, weight_sum, n_valid, n_valid_season, step, w, seasons_here)
+    for c in eachindex(step)
+        x = step[c]
+        (ismissing(x) || isnan(x)) && continue
+        total[c] += w * x
+        weight_sum[c] += w
+        n_valid[c] += 1
+        for s in seasons_here
+            n_valid_season[s][c] += 1
+        end
+    end
+    return
 end
 
 """
@@ -334,7 +397,7 @@ function load_data(::MEaSUREs, filename::String; time = nothing)
 end
 
 """
-    load_data(::MegathonGrIS, path::String; time = nothing)
+    load_data(::MegathonGrIS, path::String; time = nothing, gaps = (...))
 
 Load the Leeds monthly Greenland ice velocity (Megathon GrIS v1.0) from a plain Zarr
 store: `vx_myr` and `vy_myr` (m/yr, 100 m), averaged over the chosen `time`, each
@@ -342,18 +405,22 @@ month by its number of days.
 
 The store names neither its CRS nor the velocity units: the coordinates fit EPSG:3413
 and the variable names say m/yr. `y` runs north to south. Cells without data are `NaN`;
-a cell missing in any chosen month is `NaN` in the result.
+in a timeframe, a cell is the mean of its months with data if it has data in at least 75 %
+of the months and in at least half of each season's months (summer Jun–Aug, winter
+Dec–Feb), otherwise `NaN`. These are placeholders until the scientists decide; change
+them with `gaps`.
 
 # Returns
 A `NamedTuple`: `(x, y, vx, vy)`, with 1D `x`/`y` of the regular grid.
 """
-function load_data(::MegathonGrIS, path::String; time = nothing)
+function load_data(::MegathonGrIS, path::String; time = nothing,
+                   gaps = (min_valid = 0.75, seasons = (summer = 6:8, winter = (12, 1, 2)), min_valid_season = 0.5))
     store = zopen(path)
     units = store["time"].attrs["units"]
     startswith(units, "days since ") || error("Expected time in days since a date, got $(units).")
     times = Date(chopprefix(units, "days since ")) .+ Day.(store["time"][:])
-    vx = select_time(store["vx_myr"], times, time, :mean; weight = daysinmonth)
-    vy = select_time(store["vy_myr"], times, time, :mean; weight = daysinmonth)
+    vx = select_time(store["vx_myr"], times, time, :mean; weight = daysinmonth, gaps = gaps)
+    vy = select_time(store["vy_myr"], times, time, :mean; weight = daysinmonth, gaps = gaps)
     return (x = store["x"][:], y = store["y"][:], vx = vx, vy = vy)
 end
 
