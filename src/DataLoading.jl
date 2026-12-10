@@ -46,7 +46,7 @@ function select_time(data, times, time, reduction::Symbol; dim::Integer = ndims(
     total = nothing
     for i in steps
         step = data[ntuple(d -> d == dim ? i : Colon(), ndims(data))...]
-        total = total === nothing ? float.(step) : total .+ step
+        total === nothing ? (total = Array{float(eltype(step))}(step)) : (total .+= step)
     end
     return reduction == :mean ? total ./ length(steps) : total
 end
