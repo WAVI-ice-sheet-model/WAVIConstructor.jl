@@ -7,7 +7,7 @@ using MAT
 using NearestNeighbors
 using Interpolations
 import DelimitedFiles: readdlm
-import Dates: Date, Day, yearmonth, year
+import Dates: Date, Day, yearmonth, year, daysinmonth
 
 using WAVIConstructor.DataSources
 
@@ -150,9 +150,9 @@ end
 Load CARRA2 monthly skin temperature `skt` (K) as mean annual surface temperature.
 
 `time` is widened to whole years (July 2025 → 2025; 03/2024–04/2025 → 2024–2025), so the
-result is always a mean annual temperature; the whole years must be in the file. The file
-has only 2D `latitude`/`longitude`, so the cells are projected to EPSG:3413 and returned
-as scattered points. Cells without data are `NaN`.
+result is always a mean annual temperature; the whole years must be in the file. Each month
+counts by its number of days. The file has only 2D `latitude`/`longitude`, so the cells are
+projected to EPSG:3413 and returned as scattered points. Cells without data are `NaN`.
 
 # Returns
 A `NamedTuple`: `(xx, yy, Tma)`, like ALBMAP.
@@ -167,7 +167,7 @@ function load_data(::CARRA2SkinTemp, filename::String; time = nothing)
     Tma, lon, lat = NCDataset(filename) do ds
         units = ds["skt"].attrib["units"]
         units == "K" || error("Expected skt in K, got $(units).")
-        select_time(ds["skt"], ds["time"][:], whole_years, :mean), ds["longitude"][:, :], ds["latitude"][:, :]
+        select_time(ds["skt"], ds["time"][:], whole_years, :mean; weight = daysinmonth), ds["longitude"][:, :], ds["latitude"][:, :]
     end
 
     xx, yy = project_lonlat(lon, lat, 3413)
@@ -299,7 +299,8 @@ end
     load_data(::MegathonGrIS, path::String; time = nothing)
 
 Load the Leeds monthly Greenland ice velocity (Megathon GrIS v1.0) from a plain Zarr
-store: `vx_myr` and `vy_myr` (m/yr, 100 m), averaged over the chosen `time`.
+store: `vx_myr` and `vy_myr` (m/yr, 100 m), averaged over the chosen `time`, each
+month by its number of days.
 
 The store names neither its CRS nor the velocity units: the coordinates fit EPSG:3413
 and the variable names say m/yr. `y` runs north to south. Cells without data are `NaN`;
@@ -313,8 +314,8 @@ function load_data(::MegathonGrIS, path::String; time = nothing)
     units = store["time"].attrs["units"]
     startswith(units, "days since ") || error("Expected time in days since a date, got $(units).")
     times = Date(chopprefix(units, "days since ")) .+ Day.(store["time"][:])
-    vx = select_time(store["vx_myr"], times, time, :mean)
-    vy = select_time(store["vy_myr"], times, time, :mean)
+    vx = select_time(store["vx_myr"], times, time, :mean; weight = daysinmonth)
+    vy = select_time(store["vy_myr"], times, time, :mean; weight = daysinmonth)
     return (x = store["x"][:], y = store["y"][:], vx = vx, vy = vy)
 end
 
