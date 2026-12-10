@@ -16,7 +16,7 @@ export load_data, interpolate_to_grid, interpolate_regular_grid_nearest, interpo
 # ── Time selection ───────────────────────────────────────────────────
 
 """
-    select_time(data, times, time, reduction; dim = ndims(data), by = yearmonth)
+    select_time(data, times, time, reduction; dim = ndims(data), by = yearmonth, weight = t -> 1)
 
 Reduce `data` to one field for the chosen `time`, dropping the time dimension `dim`.
 
@@ -25,12 +25,14 @@ Reduce `data` to one field for the chosen `time`, dropping the time dimension `d
   both ends included) or `nothing`.
 - `reduction`: `:mean` or `:sum` over all matching steps.
 - `by`: what counts as a match: `yearmonth` (default) or `year`.
+- `weight`: the weight of a step from its time (default: every step 1). `:mean` divides by
+  the sum of the weights; with `:sum`, each step is multiplied by its weight.
 
 No time dimension, or a single step: `data` is used as is. Otherwise every step whose
 `by(t)` lies within the chosen time is read, one step at a time, and reduced. `data` can
 be an array or an NCDatasets variable; only the matching steps are read from disk.
 """
-function select_time(data, times, time, reduction::Symbol; dim::Integer = ndims(data), by = yearmonth)
+function select_time(data, times, time, reduction::Symbol; dim::Integer = ndims(data), by = yearmonth, weight = t -> 1)
     reduction in (:mean, :sum) || error("reduction must be :mean or :sum, got :$(reduction)")
     times === nothing && return Array(data)
     length(times) == 1 && return dropdims(Array(data); dims = dim)
@@ -45,11 +47,19 @@ function select_time(data, times, time, reduction::Symbol; dim::Integer = ndims(
     @info "Using $(length(steps)) time steps, $(times[first(steps)]) to $(times[last(steps)]) ($(reduction))"
 
     total = nothing
+    weight_sum = 0
     for i in steps
         step = data[ntuple(d -> d == dim ? i : Colon(), ndims(data))...]
-        total === nothing ? (total = Array{float(eltype(step))}(step)) : (total .+= step)
+        w = weight(times[i])
+        if total === nothing
+            total = Array{float(eltype(step))}(step)
+            total .*= w
+        else
+            total .+= w .* step
+        end
+        weight_sum += w
     end
-    return reduction == :mean ? total ./ length(steps) : total
+    return reduction == :mean ? total ./ weight_sum : total
 end
 
 # ── Projection ───────────────────────────────────────────────────────
