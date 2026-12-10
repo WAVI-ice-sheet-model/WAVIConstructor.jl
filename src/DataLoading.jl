@@ -627,9 +627,10 @@ end
 Load ESA CCI surface elevation change `SEC` (m/yr), 5-year windows moving by one year.
 
 Each window is placed at its midpoint and chosen by year (`Date(2015, 7)` → the window
-with its midpoint in 2015, i.e. 2013–2017); a timeframe averages the windows with
-midpoints inside it. The grid is EPSG:3413 (checked against the file's `crs`), with 1D
-`x`/`y` at cell centres. Cells without data are `NaN`.
+with its midpoint in 2015, i.e. 2013–2017); the loader checks the windows against
+`Start_time`/`End_time`, and the output's `time_coverage` gives the years the windows
+span. The grid is EPSG:3413 (checked against the file's `crs`), with 1D `x`/`y` at
+cell centres. Cells without data are `NaN`.
 
 # Returns
 A `NamedTuple`: `(x, y, dhdt)` as scattered points.
@@ -640,6 +641,10 @@ function load_data(::ESACCIDhdt, filename::String; time = nothing)
         units == "m/year" || error("Expected SEC in m/year, got $(units).")
         epsg = ds["crs"].attrib["EPSG"]
         epsg == "3413" || error("Expected EPSG:3413, got EPSG:$(epsg).")
+        k = years_around(ESACCIDhdt())
+        mid, first_year, last_year = year.(ds["time"][:]), year.(ds["Start_time"][:]), year.(ds["End_time"][:])
+        all(first_year .== mid .- k) && all(last_year .== mid .+ k) ||
+            error("Expected each window to cover its midpoint year ± $(k) years (Start_time/End_time).")
         select_time(ds["SEC"], ds["time"][:], time, :mean; dim = 1, by = year), Float64.(ds["x"][:]), Float64.(ds["y"][:])
     end
     xx = [xi for xi in x, yj in y]

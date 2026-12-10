@@ -5,7 +5,7 @@ module OutputWriting
 
 using NCDatasets
 using Dates
-using WAVIConstructor.DataSources: time_by
+using WAVIConstructor.DataSources: time_by, years_around
 using WAVIConstructor.DataLoading: annual_window
 
 export write_output, write_binary_files, write_netcdf_file
@@ -116,16 +116,17 @@ function _time_label(time)
 end
 
 """
-    _time_coverage(time, by)
+    _time_coverage(time, by; extra_years = 0)
 
 The months a source used for the chosen `time`: the chosen months for `by = :month`,
-widened to whole calendar years for `by = :year`, the months of `annual_window(time)`
-for `by = :annual`. Formatted like `_time_label`.
+widened to whole calendar years for `by = :year` (plus `extra_years` on each side, for
+steps that are windows), the months of `annual_window(time)` for `by = :annual`.
+Formatted like `_time_label`.
 """
-function _time_coverage(time, by::Symbol)
+function _time_coverage(time, by::Symbol; extra_years = 0)
     first_time, last_time = time isa Tuple ? time : (time, time)
     if by == :year
-        first_time, last_time = Date(year(first_time), 1), Date(year(last_time), 12)
+        first_time, last_time = Date(year(first_time) - extra_years, 1), Date(year(last_time) + extra_years, 12)
     elseif by == :annual
         (first_time, last_time), _ = annual_window(time)
     elseif by != :month
@@ -149,7 +150,7 @@ function _add_time_attributes!(var, name, time, variable_sources)
     by === nothing && return
     var.attrib["coordinates"] = "time"
     var.attrib["cell_methods"] = "time: mean"
-    var.attrib["time_coverage"] = _time_coverage(time, by)
+    var.attrib["time_coverage"] = _time_coverage(time, by; extra_years = years_around(source))
     var.attrib["source"] = string(nameof(typeof(source)))
     return
 end

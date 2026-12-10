@@ -13,7 +13,7 @@
 module DataSources
 
 export DataSource, SourceConfig, default_path
-export region_names, basin_numbers, epsg, time_by
+export region_names, basin_numbers, epsg, time_by, years_around
 # Category abstract types
 export BedSource, SurfaceTempSource, TemperatureSource, VelocitySource
 export AccumulationSource, DhDtSource, BasinSource
@@ -83,6 +83,15 @@ DataLoading.jl). `nothing` (the default) for static sources, which ignore `time`
 """
 time_by(::DataSource) = nothing
 
+"""
+    years_around(source)
+
+How many whole years before and after its stamp's year each time step covers, for
+`time_by = :year` sources whose steps are windows: 2 for ESA CCI (5-year windows). 0 (the
+default) for steps that cover only their own year.
+"""
+years_around(::DataSource) = 0
+
 # ── Concrete singletons ──────────────────────────────────────────────
 
 """BedMachine Antarctica v3 bed topography."""
@@ -142,6 +151,7 @@ default_path(::SmithDhdt) = "Data/Smith_2020_dhdt"
 struct ESACCIDhdt <: DhDtSource end
 default_path(::ESACCIDhdt) = "Data/CCI_GrIS_RA_SEC_5km_Vers3.0_20240531.nc"
 time_by(::ESACCIDhdt) = :year
+years_around(::ESACCIDhdt) = 2
 
 """Zwally drainage basins."""
 struct ZwallyBasins <: BasinSource end
