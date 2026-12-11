@@ -413,8 +413,10 @@ them with `gaps`.
 # Returns
 A `NamedTuple`: `(x, y, vx, vy)`, with 1D `x`/`y` of the regular grid.
 """
-function load_data(::MegathonGrIS, path::String; time = nothing,
-                   gaps = (min_valid = 0.75, seasons = (summer = 6:8, winter = (12, 1, 2)), min_valid_season = 0.5))
+function load_data(
+        ::MegathonGrIS, path::String; time = nothing,
+        gaps = (min_valid = 0.75, seasons = (summer = 6:8, winter = (12, 1, 2)), min_valid_season = 0.5)
+    )
     store = zopen(path)
     units = store["time"].attrs["units"]
     startswith(units, "days since ") || error("Expected time in days since a date, got $(units).")
