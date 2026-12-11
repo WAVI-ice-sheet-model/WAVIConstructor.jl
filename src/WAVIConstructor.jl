@@ -17,7 +17,7 @@ using .DataSources: DataSource, SourceConfig, default_path, epsg, time_by, NoDat
     BedSource, SurfaceTempSource, TemperatureSource, VelocitySource,
     AccumulationSource, DhDtSource, BasinSource,
     BedMachineV3, BedMachineGreenland, ALBMAPv1, CARRA2SkinTemp, FrankTemps, BISICLESTemps, SurfaceTempColumn,
-    MEaSUREs, MegathonGrIS, ArthernAccumulation, CISSEMBEL, SmithDhdt, ESACCIDhdt, ZwallyBasins, MouginotBasins
+    MEaSUREs, MegathonGrIS, ITSLIVE, ArthernAccumulation, CISSEMBEL, SmithDhdt, ESACCIDhdt, ZwallyBasins, MouginotBasins
 using .DataLoading: load_data, interpolate_to_grid, interpolate_temperature
 using .OutputWriting: write_output, write_binary_files, write_netcdf_file
 
@@ -27,7 +27,7 @@ export DataSource, SourceConfig, default_path, epsg, time_by, NoData
 export BedSource, SurfaceTempSource, TemperatureSource, VelocitySource
 export AccumulationSource, DhDtSource, BasinSource
 export BedMachineV3, BedMachineGreenland, ALBMAPv1, CARRA2SkinTemp, FrankTemps, BISICLESTemps, SurfaceTempColumn
-export MEaSUREs, MegathonGrIS, ArthernAccumulation, CISSEMBEL, SmithDhdt, ESACCIDhdt, ZwallyBasins, MouginotBasins
+export MEaSUREs, MegathonGrIS, ITSLIVE, ArthernAccumulation, CISSEMBEL, SmithDhdt, ESACCIDhdt, ZwallyBasins, MouginotBasins
 export load_data, interpolate_to_grid, interpolate_temperature
 export write_output, write_binary_files, write_netcdf_file
 

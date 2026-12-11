@@ -19,7 +19,7 @@ export BedSource, SurfaceTempSource, TemperatureSource, VelocitySource
 export AccumulationSource, DhDtSource, BasinSource
 # Concrete source singletons
 export BedMachineV3, BedMachineGreenland, ALBMAPv1, CARRA2SkinTemp, FrankTemps, BISICLESTemps, SurfaceTempColumn
-export MEaSUREs, MegathonGrIS, ArthernAccumulation, CISSEMBEL, SmithDhdt, ESACCIDhdt, ZwallyBasins, MouginotBasins
+export MEaSUREs, MegathonGrIS, ITSLIVE, ArthernAccumulation, CISSEMBEL, SmithDhdt, ESACCIDhdt, ZwallyBasins, MouginotBasins
 # Cross-cutting sentinel
 export NoData
 
@@ -133,6 +133,11 @@ default_path(::MEaSUREs) = "Data/Antarctica_ice_velocity_2014_2015_1km_v01.nc"
 struct MegathonGrIS <: VelocitySource end
 default_path(::MegathonGrIS) = "Data/megathon_gris_velocity.zarr"
 time_by(::MegathonGrIS) = :month
+
+"""ITS_LIVE v2 annual Greenland ice velocity mosaics (120 m): folder of yearly files."""
+struct ITSLIVE <: VelocitySource end
+default_path(::ITSLIVE) = "Data/ITS_LIVE"
+time_by(::ITSLIVE) = :year
 
 """Arthern AMSR accumulation map."""
 struct ArthernAccumulation <: AccumulationSource end
