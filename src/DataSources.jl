@@ -6,17 +6,20 @@
 #   2. Define `default_path(::MySource) = "path/to/default/file"`
 #   3. Implement `load_data(::MySource, file::String)` in DataLoading.jl
 #      returning the category's standard NamedTuple shape.
+#   4. Bed sources: define `epsg(::MySource)`. Sources with a time dimension:
+#      define `time_by(::MySource)` (`:month`, `:year` or `:annual`).
 #   No if/else changes anywhere.
 
 module DataSources
 
 export DataSource, SourceConfig, default_path
+export region_names, basin_numbers, epsg, time_by, years_around
 # Category abstract types
 export BedSource, SurfaceTempSource, TemperatureSource, VelocitySource
 export AccumulationSource, DhDtSource, BasinSource
 # Concrete source singletons
-export BedMachineV3, ALBMAPv1, FrankTemps, BISICLESTemps
-export MEaSUREs, ArthernAccumulation, SmithDhdt, ZwallyBasins
+export BedMachineV3, BedMachineGreenland, ALBMAPv1, CARRA2SkinTemp, FrankTemps, BISICLESTemps, SurfaceTempColumn
+export MEaSUREs, MegathonGrIS, ITSLIVE, ArthernAccumulation, CISSEMBEL, SmithDhdt, ESACCIDhdt, ZwallyBasins, MouginotBasins
 # Cross-cutting sentinel
 export NoData
 
@@ -71,15 +74,44 @@ NoData has no file path.
 """
 default_path(::NoData) = ""
 
+"""
+    time_by(source)
+
+How a source matches the chosen `time`: `:month` (the chosen months), `:year` (whole
+calendar years) or `:annual` (a year around the chosen time, see `annual_window` in
+DataLoading.jl). `nothing` (the default) for static sources, which ignore `time`.
+"""
+time_by(::DataSource) = nothing
+
+"""
+    years_around(source)
+
+How many whole years before and after its stamp's year each time step covers, for
+`time_by = :year` sources whose steps are windows: 2 for ESA CCI (5-year windows). 0 (the
+default) for steps that cover only their own year.
+"""
+years_around(::DataSource) = 0
+
 # ── Concrete singletons ──────────────────────────────────────────────
 
 """BedMachine Antarctica v3 bed topography."""
 struct BedMachineV3 <: BedSource end
 default_path(::BedMachineV3) = "Data/BedMachineAntarctica-v3.nc"
+epsg(::BedMachineV3) = 3031
+
+"""BedMachine Greenland v7 bed topography."""
+struct BedMachineGreenland <: BedSource end
+default_path(::BedMachineGreenland) = "Data/BedMachineGreenland-v7.nc"
+epsg(::BedMachineGreenland) = 3413
 
 """ALBMAP v1 Antarctic mean-annual surface temperature."""
 struct ALBMAPv1 <: SurfaceTempSource end
 default_path(::ALBMAPv1) = "Data/ALBMAPv1.nc"
+
+"""CARRA2 monthly skin temperature (Copernicus), as mean annual surface temperature."""
+struct CARRA2SkinTemp <: SurfaceTempSource end
+default_path(::CARRA2SkinTemp) = "Data/carra_skin_temp_1985_2025_monthly_greenland.nc"
+time_by(::CARRA2SkinTemp) = :annual
 
 """Frank 3-D temperature field (.mat)."""
 struct FrankTemps <: TemperatureSource end
@@ -89,21 +121,68 @@ default_path(::FrankTemps) = "Data/FranksTemps.mat"
 struct BISICLESTemps <: TemperatureSource end
 default_path(::BISICLESTemps) = "Data/antarctica-bisicles-xyzT-8km.nc"
 
+"""Placeholder 3-D temperature: the mean annual surface temperature at every sigma level (no file)."""
+struct SurfaceTempColumn <: TemperatureSource end
+default_path(::SurfaceTempColumn) = ""
+
 """MEaSUREs Antarctic ice velocity."""
 struct MEaSUREs <: VelocitySource end
 default_path(::MEaSUREs) = "Data/Antarctica_ice_velocity_2014_2015_1km_v01.nc"
+
+"""Leeds monthly Greenland ice velocity (Megathon GrIS v1.0), plain Zarr store."""
+struct MegathonGrIS <: VelocitySource end
+default_path(::MegathonGrIS) = "Data/megathon_gris_velocity.zarr"
+time_by(::MegathonGrIS) = :month
+
+"""ITS_LIVE v2 annual Greenland ice velocity mosaics (120 m): folder of yearly files."""
+struct ITSLIVE <: VelocitySource end
+default_path(::ITSLIVE) = "Data/ITS_LIVE"
+time_by(::ITSLIVE) = :year
 
 """Arthern AMSR accumulation map."""
 struct ArthernAccumulation <: AccumulationSource end
 default_path(::ArthernAccumulation) = "Data/amsr_accumulation_map.txt"
 
+"""CISSEMBEL surface mass balance (DMI, ERA5-HCLIM forcing): folder of yearly files."""
+struct CISSEMBEL <: AccumulationSource end
+default_path(::CISSEMBEL) = "Data/CISSEMBEL"
+time_by(::CISSEMBEL) = :month
+
 """Smith et al. 2020 dh/dt elevation-change rates."""
 struct SmithDhdt <: DhDtSource end
 default_path(::SmithDhdt) = "Data/Smith_2020_dhdt"
 
+"""ESA CCI Greenland surface elevation change (DTU), 5-year windows moving yearly."""
+struct ESACCIDhdt <: DhDtSource end
+default_path(::ESACCIDhdt) = "Data/CCI_GrIS_RA_SEC_5km_Vers3.0_20240531.nc"
+time_by(::ESACCIDhdt) = :year
+years_around(::ESACCIDhdt) = 2
+
 """Zwally drainage basins."""
 struct ZwallyBasins <: BasinSource end
 default_path(::ZwallyBasins) = "Data/ZwallyBasins.mat"
+
+"""Mouginot & Rignot 2019 Greenland drainage basins (shapefile)."""
+struct MouginotBasins <: BasinSource end
+default_path(::MouginotBasins) = "Data/Greenland_Basins_PS_v1.4.2.shp"
+
+"""Region names in `SUBREGION1`; a region's basin ID is its position in this list."""
+region_names(::MouginotBasins) = ["NO", "NE", "CE", "SE", "SW", "CW", "NW"]
+
+"""
+    basin_numbers(source, basins)
+
+Basin IDs for the chosen basins: numbers pass through, region names become
+their position in `region_names(source)`.
+"""
+basin_numbers(::Union{BasinSource, NoData}, ids::AbstractVector{<:Integer}) = ids
+
+function basin_numbers(source::BasinSource, names::AbstractVector{<:AbstractString})
+    regions = region_names(source)
+    unknown = setdiff(names, regions)
+    isempty(unknown) || error("Unknown regions $(unknown); choose from $(regions).")
+    return [findfirst(==(name), regions) for name in names]
+end
 
 # ── SourceConfig wrapper ──────────────────────────────────────────────
 

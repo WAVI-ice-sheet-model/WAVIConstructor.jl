@@ -2,26 +2,204 @@ module DataLoading
 
 using ArchGDAL
 using NCDatasets
+using Zarr
 using MAT
 using NearestNeighbors
 using Interpolations
 import DelimitedFiles: readdlm
+import Dates: Date, Day, Month, month, yearmonth, year, daysinmonth
 
 using WAVIConstructor.DataSources
 
-export load_data, interpolate_to_grid, interpolate_regular_grid_nearest, interpolate_temperature, geotiff_read_axis_only
+export load_data, interpolate_to_grid, interpolate_regular_grid_nearest, interpolate_temperature, geotiff_read_axis_only, basins_on_grid, dhdt_on_grid
 
+# ── Time selection ───────────────────────────────────────────────────
 
 """
-    load_data(::ALBMAPv1, filename::String)
+    select_time(data, times, time, reduction; dim = ndims(data), by = yearmonth, weight = t -> 1, gaps = nothing)
 
-Load and process the ALBMAP NetCDF file.
+Reduce `data` to one field for the chosen `time`, dropping the time dimension `dim`.
+
+- `times`: the time of each step along `dim`, or `nothing` if `data` has no time dimension.
+- `time`: `Date(2015, 7)` (one month), `(Date(2000, 1), Date(2009, 12))` (timeframe,
+  both ends included) or `nothing`.
+- `reduction`: `:mean` or `:sum` over all matching steps.
+- `by`: what counts as a match: `yearmonth` (default) or `year`.
+- `weight`: the weight of a step from its time (default: every step 1). `:mean` divides by
+  the sum of the weights; with `:sum`, each step is multiplied by its weight.
+- `gaps`: `nothing` (default): a cell without data (`missing` or `NaN`) in any step has
+  none in the result. Or `(min_valid, seasons, min_valid_season)` to skip gaps, with
+  `:mean` only: see `_mean_with_gaps`.
+
+No time dimension, or a single step: `data` is used as is. Otherwise every step whose
+`by(t)` lies within the chosen time is read, one step at a time, and reduced. `data` can
+be an array or an NCDatasets variable; only the matching steps are read from disk.
+"""
+function select_time(data, times, time, reduction::Symbol; dim::Integer = ndims(data), by = yearmonth, weight = t -> 1, gaps = nothing)
+    reduction in (:mean, :sum) || error("reduction must be :mean or :sum, got :$(reduction)")
+    times === nothing && return Array(data)
+    length(times) == 1 && return dropdims(Array(data); dims = dim)
+
+    time === nothing && error("The data has $(length(times)) time steps ($(first(times)) to $(last(times))); choose one with `time`.")
+    first_time, last_time = time isa Tuple ? time : (time, time)
+    if by(first_time) < by(first(times)) || by(last_time) > by(last(times))
+        error("Chosen time $(first_time) to $(last_time) is outside the data ($(first(times)) to $(last(times))).")
+    end
+    steps = findall(t -> by(first_time) <= by(t) <= by(last_time), times)
+    isempty(steps) && error("No time steps between $(first_time) and $(last_time).")
+    @info "Using $(length(steps)) time steps, $(times[first(steps)]) to $(times[last(steps)]) ($(reduction))"
+
+    if gaps !== nothing
+        reduction == :mean || error("gaps works only with :mean, got :$(reduction)")
+        return _mean_with_gaps(data, times, steps, dim, weight, gaps)
+    end
+
+    total = nothing
+    weight_sum = 0
+    for i in steps
+        step = data[ntuple(d -> d == dim ? i : Colon(), ndims(data))...]
+        w = weight(times[i])
+        if total === nothing
+            total = Array{float(eltype(step))}(step)
+            total .*= w
+        else
+            total .+= w .* step
+        end
+        weight_sum += w
+    end
+    return reduction == :mean ? total ./ weight_sum : total
+end
+
+"""
+    _mean_with_gaps(data, times, steps, dim, weight, gaps)
+
+The weighted mean over `steps` for `select_time` with `gaps`, skipping steps where a cell
+has no data (`missing` or `NaN`). `gaps` is a NamedTuple:
+
+- `min_valid`: the fraction of all steps a cell needs data in, e.g. `0.75`.
+- `seasons`: months per season, e.g. `(summer = 6:8, winter = (12, 1, 2))`.
+- `min_valid_season`: the fraction of each season's steps a cell needs data in, e.g.
+  `0.5`. Only for seasons with steps in the chosen time.
+
+A cell that meets both is the weighted mean of its steps with data (the weights of those
+steps only); any other cell is `NaN`.
+"""
+function _mean_with_gaps(data, times, steps, dim, weight, gaps)
+    field_size = Tuple(size(data, d) for d in 1:ndims(data) if d != dim)
+    T = float(nonmissingtype(eltype(data)))
+    total = zeros(T, field_size)
+    weight_sum = zeros(T, field_size)
+    n_valid = zeros(Int16, field_size)
+    n_valid_season = [zeros(Int16, field_size) for _ in gaps.seasons]
+    for i in steps
+        step = data[ntuple(d -> d == dim ? i : Colon(), ndims(data))...]
+        seasons_here = [s for (s, season) in enumerate(gaps.seasons) if month(times[i]) in season]
+        _add_step!(total, weight_sum, n_valid, n_valid_season, step, weight(times[i]), seasons_here)
+    end
+
+    keep = n_valid .>= gaps.min_valid * length(steps)
+    for (s, season) in enumerate(gaps.seasons)
+        n = count(i -> month(times[i]) in season, steps)
+        n > 0 && (keep .&= n_valid_season[s] .>= gaps.min_valid_season * n)
+    end
+    return ifelse.(keep, total ./ weight_sum, T(NaN))
+end
+
+"""
+    _add_step!(total, weight_sum, n_valid, n_valid_season, step, w, seasons_here)
+
+Add one step to the running sums of `_mean_with_gaps`, cell by cell, skipping cells
+without data. In its own function so Julia compiles the loop for `step`'s actual type.
+"""
+function _add_step!(total, weight_sum, n_valid, n_valid_season, step, w, seasons_here)
+    for c in eachindex(step)
+        x = step[c]
+        (ismissing(x) || isnan(x)) && continue
+        total[c] += w * x
+        weight_sum[c] += w
+        n_valid[c] += 1
+        for s in seasons_here
+            n_valid_season[s][c] += 1
+        end
+    end
+    return
+end
+
+"""
+    annual_window(time)
+
+The months and month weights for an annual mean around `time`, from monthly data:
+
+- Under 12 months (a single month included): widened to one year centred on the chosen
+  months. If the number of added months is odd, one more is added on each side and those
+  two end months count half: 04/2025 → Oct 2024 – Oct 2025, the Octobers at half weight.
+- 12 months or more: exactly the chosen months. Each calendar month counts once, so a
+  month that appears in two years counts half in each: 03/2024–04/2025 → the mean of the
+  12 monthly means, March and April each the mean of their two years.
+
+Every month counts by its number of days.
+
+# Returns
+`((first_month, last_month), weight)`: the months to pass to `select_time` as `time`,
+both included, and the weight function to pass as `weight`.
+"""
+function annual_window(time)
+    first_time, last_time = time isa Tuple ? time : (time, time)
+    first_month = Date(year(first_time), month(first_time))
+    last_month = Date(year(last_time), month(last_time))
+    n = 12 * (year(last_month) - year(first_month)) + month(last_month) - month(first_month) + 1
+    if n < 12
+        extra = 12 - n
+        side = cld(extra, 2)
+        first_month -= Month(side)
+        last_month += Month(side)
+        ends = isodd(extra) ? (yearmonth(first_month), yearmonth(last_month)) : ()
+        weight = t -> yearmonth(t) in ends ? daysinmonth(t) / 2 : daysinmonth(t)
+    else
+        repeats = [count(m -> month(m) == c, first_month:Month(1):last_month) for c in 1:12]
+        weight = t -> daysinmonth(t) / repeats[month(t)]
+    end
+    return (first_month, last_month), weight
+end
+
+# ── Projection ───────────────────────────────────────────────────────
+
+"""
+    project_lonlat(lon, lat, epsg)
+
+Project longitude/latitude (degrees, WGS84) to the projected CRS `epsg` (e.g. 3413).
+Returns `(x, y)` in metres, the same shape as `lon`.
+"""
+function project_lonlat(lon, lat, epsg::Integer)
+    x = similar(lon, Float64)
+    y = similar(lat, Float64)
+    ArchGDAL.importEPSG(4326; order = :trad) do source
+        ArchGDAL.importEPSG(epsg; order = :trad) do target
+            ArchGDAL.createcoordtrans(source, target) do transform
+                for i in eachindex(lon, lat)
+                    point = ArchGDAL.createpoint(lon[i], lat[i])
+                    ArchGDAL.transform!(point, transform)
+                    x[i], y[i] = ArchGDAL.getx(point, 0), ArchGDAL.gety(point, 0)
+                end
+            end
+        end
+    end
+    return x, y
+end
+
+# ── Loaders (one load_data method per source) ────────────────────────
+
+"""
+    load_data(::ALBMAPv1, filename::String; time = nothing)
+
+Load and process the ALBMAP NetCDF file. `time` is not used: the map has no time
+dimension.
 
 # Returns
 A `NamedTuple` with grid, surface, and temperature fields:
   `(dx, dy, nx, ny, x0, y0, xx, yy, h, s, b, firn, Tma, a_Arthern, a_vdBerg, surfType)`
 """
-function load_data(::ALBMAPv1, filename::String)
+function load_data(::ALBMAPv1, filename::String; time = nothing)
     data = Dict()
     ds = NCDataset(filename)
     for var in keys(ds)
@@ -66,6 +244,36 @@ function load_data(::ALBMAPv1, filename::String)
     )
 end
 
+"""
+    load_data(::CARRA2SkinTemp, filename::String; time = nothing)
+
+Load CARRA2 monthly skin temperature `skt` (K) as mean annual surface temperature.
+
+`time` is turned into an annual mean with `annual_window`: under 12 months it is widened
+to one year centred on it (04/2025 → Oct 2024 – Oct 2025); 12 months or more use exactly
+the chosen months, each calendar month counted once. So the result is always a mean
+annual temperature; the months must be in the file.
+The file has only 2D `latitude`/`longitude`, so the cells are projected to EPSG:3413 and
+returned as scattered points. Cells without data are `NaN`.
+
+# Returns
+A `NamedTuple`: `(xx, yy, Tma)`, like ALBMAP.
+"""
+function load_data(::CARRA2SkinTemp, filename::String; time = nothing)
+    window, weight = nothing, daysinmonth
+    if time !== nothing
+        window, weight = annual_window(time)
+    end
+
+    Tma, lon, lat = NCDataset(filename) do ds
+        units = ds["skt"].attrib["units"]
+        units == "K" || error("Expected skt in K, got $(units).")
+        select_time(ds["skt"], ds["time"][:], window, :mean; weight = weight), ds["longitude"][:, :], ds["latitude"][:, :]
+    end
+
+    xx, yy = project_lonlat(lon, lat, 3413)
+    return (xx = vec(xx), yy = vec(yy), Tma = vec(Float64.(coalesce.(Tma, NaN))))
+end
 
 """
     load_data(::BedMachineV3, filename::String)
@@ -81,6 +289,38 @@ function load_data(::BedMachineV3, filename::String)
         bed = Array(ds["bed"])
         x = Array(ds["x"])
         y = Array(ds["y"])
+        geoid = Array(ds["geoid"])
+        mask = Array(ds["mask"])
+        surface = Array(ds["surface"])
+        thickness = Array(ds["thickness"])
+        return (
+            bed = bed, x = x, y = y, geoid = geoid, mask = mask,
+            thickness = thickness, surface = surface,
+        )
+    finally
+        close(ds)
+    end
+end
+
+"""
+    load_data(::BedMachineGreenland, filename::String)
+
+Load BedMachine Greenland NetCDF variables.
+
+Same variables and layout as BedMachine Antarctica. Coordinates are
+converted from Int32 to Float64, and `bed` to a plain Float32 array
+(the file's fill value makes it load as `Union{Missing, Float32}`;
+`nomissing` errors if any value is actually missing).
+
+# Returns
+A `NamedTuple`: `(bed, x, y, geoid, mask, thickness, surface)`
+"""
+function load_data(::BedMachineGreenland, filename::String)
+    ds = NCDataset(filename)
+    try
+        bed = nomissing(Array(ds["bed"]))
+        x = Float64.(Array(ds["x"]))
+        y = Float64.(Array(ds["y"]))
         geoid = Array(ds["geoid"])
         mask = Array(ds["mask"])
         surface = Array(ds["surface"])
@@ -120,14 +360,15 @@ function load_data(::BISICLESTemps, filename::String; scale_xy::Real = 1000)
 end
 
 """
-    load_data(::MEaSUREs, filename::String)
+    load_data(::MEaSUREs, filename::String; time = nothing)
 
-Load ice-velocity data from a MEaSUREs NetCDF file.
+Load ice-velocity data from a MEaSUREs NetCDF file. `time` is not used: the map has no
+time dimension.
 
 # Returns
 A `NamedTuple`: `(xx, yy, vx, vy)`
 """
-function load_data(::MEaSUREs, filename::String)
+function load_data(::MEaSUREs, filename::String; time = nothing)
     ds = NCDataset(filename)
     try
         Measures_x = Array(ds["x"])
@@ -155,6 +396,72 @@ function load_data(::MEaSUREs, filename::String)
     end
 end
 
+"""
+    load_data(::MegathonGrIS, path::String; time = nothing, gaps = (...))
+
+Load the Leeds monthly Greenland ice velocity (Megathon GrIS v1.0) from a plain Zarr
+store: `vx_myr` and `vy_myr` (m/yr, 100 m), averaged over the chosen `time`, each
+month by its number of days.
+
+The store names neither its CRS nor the velocity units: the coordinates fit EPSG:3413
+and the variable names say m/yr. `y` runs north to south. Cells without data are `NaN`;
+in a timeframe, a cell is the mean of its months with data if it has data in at least 75 %
+of the months and in at least half of each season's months (summer Jun–Aug, winter
+Dec–Feb), otherwise `NaN`. These are placeholders until the scientists decide; change
+them with `gaps`.
+
+# Returns
+A `NamedTuple`: `(x, y, vx, vy)`, with 1D `x`/`y` of the regular grid.
+"""
+function load_data(
+        ::MegathonGrIS, path::String; time = nothing,
+        gaps = (min_valid = 0.75, seasons = (summer = 6:8, winter = (12, 1, 2)), min_valid_season = 0.5)
+    )
+    store = zopen(path)
+    units = store["time"].attrs["units"]
+    startswith(units, "days since ") || error("Expected time in days since a date, got $(units).")
+    times = Date(chopprefix(units, "days since ")) .+ Day.(store["time"][:])
+    vx = select_time(store["vx_myr"], times, time, :mean; weight = daysinmonth, gaps = gaps)
+    vy = select_time(store["vy_myr"], times, time, :mean; weight = daysinmonth, gaps = gaps)
+    return (x = store["x"][:], y = store["y"][:], vx = vx, vy = vy)
+end
+
+"""
+    load_data(::ITSLIVE, folder::String; time = nothing, gaps = (...))
+
+Load the ITS_LIVE v2 annual velocity mosaics for Greenland (region RGI05A, 120 m) from a
+folder of yearly files, `ITS_LIVE_velocity_120m_RGI05A_<year>_v02.nc`: `vx` and `vy`
+(m/yr) for the chosen year, or the mean over the years of a timeframe.
+
+The files are read as one dataset with a new `year` dimension, and only the chosen years
+are read. `y` runs north to south. A cell without data is `NaN`; in a timeframe, a cell is
+the mean of its years with data if it has data in at least 75 % of the years, otherwise
+`NaN`. Change this with `gaps`.
+
+# Returns
+A `NamedTuple`: `(x, y, vx, vy)`, with 1D `x`/`y` of the regular grid.
+"""
+function load_data(
+        ::ITSLIVE, folder::String; time = nothing,
+        gaps = (min_valid = 0.75, seasons = (), min_valid_season = 0)
+    )
+    pattern = r"^ITS_LIVE_velocity_120m_RGI05A_(\d{4})_v02\.nc$"
+    files = filter(f -> occursin(pattern, basename(f)), readdir(folder; join = true))
+    isempty(files) && error("No ITS_LIVE files (ITS_LIVE_velocity_120m_RGI05A_<year>_v02.nc) in $(folder).")
+    times = [Date(parse(Int, match(pattern, basename(f))[1])) for f in files]
+
+    return NCDataset(files, aggdim = "year"; isnewdim = true, constvars = ["x", "y", "mapping"]) do ds
+        code = ds["mapping"].attrib["spatial_epsg"]
+        code == 3413 || error("Expected EPSG:3413, got $(code).")
+        for name in ("vx", "vy")
+            units = ds[name].attrib["units"]
+            units == "meter/year" || error("Expected $(name) in meter/year, got $(units).")
+        end
+        vx = select_time(ds["vx"], times, time, :mean; by = year, gaps = gaps)
+        vy = select_time(ds["vy"], times, time, :mean; by = year, gaps = gaps)
+        (x = ds["x"][:], y = ds["y"][:], vx = vx, vy = vy)
+    end
+end
 
 """
     geotiff_read_axis_only(filename::String; pixel_subset=nothing, map_subset=nothing)
@@ -264,15 +571,16 @@ function geotiff_read_axis_only(filename::String; pixel_subset = nothing, map_su
 end
 
 """
-    load_data(::SmithDhdt, smith_dir::String; grnd_file=nothing, flt_file=nothing)
+    load_data(::SmithDhdt, smith_dir::String; grnd_file=nothing, flt_file=nothing, time=nothing)
 
 Load dh/dt (elevation/thickness change) data from Smith et al. 2020 GeoTIFF files.
+`time` is not used: the maps have no time dimension.
 
 # Returns
 A `NamedTuple`: `(grnd_xx, grnd_yy, grnd_dhdt, flt_xx, flt_yy, flt_dhdt)`,
 or `nothing` if the files cannot be found.
 """
-function load_data(::SmithDhdt, smith_dir::String; grnd_file = nothing, flt_file = nothing)
+function load_data(::SmithDhdt, smith_dir::String; grnd_file = nothing, flt_file = nothing, time = nothing)
     # Helper function to load a single file
     function load_single_file(filename)
         dhdt_raw = ArchGDAL.read(filename) do dataset
@@ -353,14 +661,91 @@ function load_data(::SmithDhdt, smith_dir::String; grnd_file = nothing, flt_file
 end
 
 """
-    load_data(::ArthernAccumulation, filename::String)
+    load_data(::ESACCIDhdt, filename::String; time = nothing)
 
-Load Arthern accumulation data from a text file.
+Load ESA CCI surface elevation change `SEC` (m/yr), 5-year windows moving by one year.
+
+Each window is placed at its midpoint and chosen by year (`Date(2015, 7)` → the window
+with its midpoint in 2015, i.e. 2013–2017); the loader checks the windows against
+`Start_time`/`End_time`, and the output's `time_coverage` gives the years the windows
+span. The grid is EPSG:3413 (checked against the file's `crs`), with 1D `x`/`y` at
+cell centres. Cells without data are `NaN`.
+
+# Returns
+A `NamedTuple`: `(x, y, dhdt)` as scattered points.
+"""
+function load_data(::ESACCIDhdt, filename::String; time = nothing)
+    sec, x, y = NCDataset(filename) do ds
+        units = ds["SEC"].attrib["units"]
+        units == "m/year" || error("Expected SEC in m/year, got $(units).")
+        epsg = ds["crs"].attrib["EPSG"]
+        epsg == "3413" || error("Expected EPSG:3413, got EPSG:$(epsg).")
+        k = years_around(ESACCIDhdt())
+        mid, first_year, last_year = year.(ds["time"][:]), year.(ds["Start_time"][:]), year.(ds["End_time"][:])
+        all(first_year .== mid .- k) && all(last_year .== mid .+ k) ||
+            error("Expected each window to cover its midpoint year ± $(k) years (Start_time/End_time).")
+        select_time(ds["SEC"], ds["time"][:], time, :mean; dim = 1, by = year), Float64.(ds["x"][:]), Float64.(ds["y"][:])
+    end
+    xx = [xi for xi in x, yj in y]
+    yy = [yj for xi in x, yj in y]
+    return (x = vec(xx), y = vec(yy), dhdt = vec(Float64.(coalesce.(sec, NaN))))
+end
+
+"""
+    dhdt_on_grid(::SmithDhdt, smith_data, Gh)
+
+Put Smith et al. 2020 dh/dt onto the H-grid. It comes as two products: floating cells
+(`surfType == 2`) take the floating one, grounded cells (`surfType == 1` or `4`) the
+grounded one, all other cells 0.
+"""
+function dhdt_on_grid(::SmithDhdt, smith_data, Gh)
+    # Interpolate grounded data
+    fdhdt_grnd = .!isnan.(smith_data.grnd_dhdt)
+    dhdt_grnd = interpolate_to_grid(
+        smith_data.grnd_xx[fdhdt_grnd][:],
+        smith_data.grnd_yy[fdhdt_grnd][:],
+        smith_data.grnd_dhdt[fdhdt_grnd][:],
+        Gh.xx, Gh.yy
+    )
+
+    # Interpolate floating data
+    fdhdt_flt = .!isnan.(smith_data.flt_dhdt)
+    dhdt_flt = interpolate_to_grid(
+        smith_data.flt_xx[fdhdt_flt][:],
+        smith_data.flt_yy[fdhdt_flt][:],
+        smith_data.flt_dhdt[fdhdt_flt][:],
+        Gh.xx, Gh.yy
+    )
+
+    # Combine based on surfType: floating (2) uses flt, grounded (1 or 4) uses grnd
+    dhdt = zeros(size(Gh.surfType))
+    dhdt[Gh.surfType .== 2] .= dhdt_flt[Gh.surfType .== 2]
+    dhdt[(Gh.surfType .== 1) .| (Gh.surfType .== 4)] .= dhdt_grnd[(Gh.surfType .== 1) .| (Gh.surfType .== 4)]
+    return dhdt
+end
+
+"""
+    dhdt_on_grid(::ESACCIDhdt, dhdt_data, Gh)
+
+Put ESA CCI dh/dt onto the H-grid. One product for all ice: grounded and floating
+cells (`surfType` 1 or 2) take the nearest value, all other cells 0.
+"""
+function dhdt_on_grid(::ESACCIDhdt, dhdt_data, Gh)
+    on_grid = interpolate_to_grid(dhdt_data.x, dhdt_data.y, dhdt_data.dhdt, Gh.xx, Gh.yy)
+    ice = (Gh.surfType .== 1) .| (Gh.surfType .== 2)
+    return ifelse.(ice, on_grid, 0.0)
+end
+
+"""
+    load_data(::ArthernAccumulation, filename::String; time = nothing)
+
+Load Arthern accumulation data from a text file. `time` is not used: the map has
+no time dimension.
 
 # Returns
 A `NamedTuple`: `(x, y, acc)` — only the fields used downstream.
 """
-function load_data(::ArthernAccumulation, filename::String)
+function load_data(::ArthernAccumulation, filename::String; time = nothing)
     # Read the file content, handling potential Windows line endings
     content = read(filename, String)
     content = replace(content, "\r\n" => "\n")  # Convert Windows to Unix line endings
@@ -416,6 +801,36 @@ function load_data(::ArthernAccumulation, filename::String)
 end
 
 """
+    load_data(::CISSEMBEL, folder::String; time = nothing)
+
+Load CISSEMBEL surface mass balance (DMI): the yearly files
+`era5_hclim_cissembel_smb_<year>_6h_GrIS.nc` in `folder`, opened together along time.
+
+`smb` (kg m⁻² s⁻¹, 6-hourly means) is averaged over the chosen `time` and converted to
+m ice/yr. The files have only 2D `lat`/`lon`, so the cells are projected to EPSG:3413
+and returned as scattered points. Cells outside the ice-sheet mask are `NaN`.
+
+# Returns
+A `NamedTuple`: `(x, y, acc)`, like the other accumulation sources.
+"""
+function load_data(::CISSEMBEL, folder::String; time = nothing)
+    files = filter(f -> startswith(basename(f), "era5_hclim_cissembel_smb_") && endswith(f, ".nc"), readdir(folder; join = true))
+    isempty(files) && error("No CISSEMBEL files (era5_hclim_cissembel_smb_<year>_6h_GrIS.nc) in $(folder).")
+
+    smb, lon, lat = NCDataset(files, aggdim = "time") do ds
+        units = ds["smb"].attrib["units"]
+        units == "kg m-2 s-1" || error("Expected smb in kg m-2 s-1, got $(units).")
+        select_time(ds["smb"], ds["time"][:], time, :mean), ds["lon"][:, :], ds["lat"][:, :]
+    end
+
+    # kg m⁻² s⁻¹ → m ice/yr (ice density as in ConstructorParams)
+    seconds_per_year = 365.25 * 24 * 3600
+    acc = coalesce.(smb, NaN) .* seconds_per_year ./ 918.0
+    x, y = project_lonlat(lon, lat, 3413)
+    return (x = vec(x), y = vec(y), acc = vec(acc))
+end
+
+"""
     load_data(::ZwallyBasins, filename::String)
 
 Load Zwally drainage basins from a MATLAB .mat file.
@@ -442,6 +857,53 @@ function load_data(::ZwallyBasins, filename::String)
 end
 
 """
+    basins_on_grid(source, filename, Gh)
+
+Drainage basin ID for every H-grid cell, or `nothing` if the source loads no data.
+
+Point-based sources are loaded with `load_data` and put onto the grid by
+nearest neighbour.
+"""
+function basins_on_grid(source::DataSource, filename::String, Gh)
+    basins_data = load_data(source, filename)
+    basins_data === nothing && return nothing
+    return interpolate_to_grid(basins_data.xx, basins_data.yy, basins_data.basins, Gh.xx, Gh.yy)
+end
+
+"""
+    basins_on_grid(::MouginotBasins, filename, Gh)
+
+Rasterise the Mouginot & Rignot (2019) Greenland basins straight onto the H-grid.
+
+Each cell gets the position in `region_names` of the region its centre lies in,
+or 0 outside all regions. Peripheral ice caps (`NAME` starting with `ICE_CAPS`)
+are left out.
+"""
+function basins_on_grid(source::MouginotBasins, filename::String, Gh)
+    xmin, ymin = Gh.x0, Gh.y0
+    xmax, ymax = Gh.x0 + Gh.nx * Gh.dx, Gh.y0 + Gh.ny * Gh.dy
+
+    basins = zeros(Gh.nx, Gh.ny)
+    ArchGDAL.read(filename) do dataset
+        for (id, region) in enumerate(region_names(source))
+            options = [
+                "-burn", "1",
+                "-where", "SUBREGION1 = '$region' AND NAME NOT LIKE 'ICE_CAPS%'",
+                "-te", string(xmin), string(ymin), string(xmax), string(ymax),
+                "-tr", string(Gh.dx), string(Gh.dy),
+                "-ot", "Byte", "-of", "MEM",
+            ]
+            inside = ArchGDAL.gdalrasterize(dataset, options) do raster
+                ArchGDAL.read(raster, 1)
+            end
+            # GDAL rows run north to south; the H-grid's y runs south to north
+            basins[reverse(inside, dims = 2) .> 0] .= id
+        end
+    end
+    return basins
+end
+
+"""
     load_data(::FrankTemps, filename::String)
 
 Load Frank temperature data from a MATLAB .mat file.
@@ -464,6 +926,8 @@ function load_data(::FrankTemps, filename::String)
         )
     end
 end
+
+# ── Interpolation ────────────────────────────────────────────────────
 
 """
     interpolate_regular_grid_nearest(xs, ys, values, xi, yi)
@@ -632,6 +1096,28 @@ function interpolate_temperature(::BISICLESTemps, temp_data, Gh)
         # scatteredInterpolant(..., 'nearest', 'nearest').
         temperature[i, :, :] = interpolate_to_grid(xx_valid, yy_valid, temp_valid, Gh.xx, Gh.yy)
     end
+    return temperature, sigmas
+end
+
+"""
+    load_data(::SurfaceTempColumn, ::String)
+
+No file: the placeholder is built from the surface temperature in
+`interpolate_temperature`.
+"""
+load_data(::SurfaceTempColumn, ::String) = nothing
+
+"""
+    interpolate_temperature(::SurfaceTempColumn, temp_data, Gh)
+
+Placeholder 3-D temperature: the mean annual surface temperature `Gh.Tma` at every
+sigma level (0, 0.1, …, 1), capped at 273.15 K because ice can't be warmer than its
+melting point. Every level is the same, so the sigma direction doesn't matter.
+"""
+function interpolate_temperature(::SurfaceTempColumn, temp_data, Gh)
+    sigmas = collect(0.0:0.1:1.0)
+    column = min.(Gh.Tma, 273.15)
+    temperature = repeat(reshape(column, 1, size(column)...), length(sigmas), 1, 1)
     return temperature, sigmas
 end
 

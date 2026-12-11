@@ -4,6 +4,7 @@
 module ParamHelpers
 
 using WAVIConstructor.DataSources
+using Dates: Date
 
 export ConstructorParams, default_constructor_params, minimal_constructor_params, to_dict
 
@@ -32,7 +33,10 @@ Use `NoData()` for optional categories you want to skip.
 
 ## Grid Parameters
 - `dx::Float64`: Grid spacing in metres
-- `basin_ids`: Basin IDs to include (can be range or array)
+- `basin_ids`: Basin IDs (range or array), or region names for sources that have them (e.g. `["CE"]`)
+
+## Time
+- `time`: month to take from datasets with a time dimension: `Date(2015, 7)` for one month, or `(Date(2000, 1), Date(2009, 12))` for a timeframe (first and last month included). `nothing` (default) only works for datasets without a time dimension or with a single time step.
 
 ## Output Parameters
 - `output_path::String`: Output directory for data files
@@ -59,7 +63,10 @@ Base.@kwdef struct ConstructorParams
 
     # ── Grid parameters ──────────────────────────────────────────────
     dx::Float64 = 10000.0
-    basin_ids::Union{UnitRange{Int}, Vector{Int}, AbstractVector{Int}} = 1:27
+    basin_ids::Union{AbstractVector{<:Integer}, AbstractVector{<:AbstractString}} = 1:27
+
+    # ── Time ─────────────────────────────────────────────────────────
+    time::Union{Nothing, Date, Tuple{Date, Date}} = nothing
 
     # ── Output parameters ────────────────────────────────────────────
     output_path::String = "wavi_input"
@@ -114,6 +121,7 @@ function to_dict(params::ConstructorParams)
         # Scalar / non-source fields
         :dx => params.dx,
         :basins => params.basin_ids,
+        :time => params.time,
         :output_path => params.output_path,
         :output_format => params.output_format,
         :clip_edge_padding => params.clip_edge_padding,

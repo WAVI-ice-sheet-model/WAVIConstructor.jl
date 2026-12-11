@@ -1,4 +1,4 @@
-# WAVIConstructor.jl - BedMachine v3 data initialization
+# WAVIConstructor.jl - BedMachine data initialization
 # Julia port of initBedmachineV3.m
 
 module InitBedMachine
@@ -9,12 +9,12 @@ using Interpolations
 using WAVI
 
 using WAVIConstructor.DataSources
-using WAVIConstructor.DataLoading: load_data, interpolate_to_grid, interpolate_regular_grid_nearest, interpolate_temperature
+using WAVIConstructor.DataLoading: load_data, interpolate_to_grid, interpolate_regular_grid_nearest, interpolate_temperature, basins_on_grid, dhdt_on_grid
 
 """
     init_bedmachine(params)
 
-Initialise computational grids and load all geophysical data using BedMachine v3.
+Initialise computational grids and load all geophysical data using BedMachine.
 Julia port of the MATLAB initBedmachineV3 function.
 
 # Arguments
@@ -25,7 +25,7 @@ Tuple of grid structures (Gh, Gu, Gv, Gc) with loaded data
 """
 function init_bedmachine(params)
     bed_source = get(params, :bed_source, BedMachineV3())
-    bed_file = get(params, :bed_file, default_path(BedMachineV3()))
+    bed_file = get(params, :bed_file, default_path(bed_source))
 
     bm = load_data(bed_source, bed_file)
     bed = bm.bed
@@ -37,7 +37,7 @@ function init_bedmachine(params)
     s = bm.surface
 
     # Flip arrays to match MATLAB's fliplr (reverse along dimension 2 = columns/y-axis).
-    # BedMachine v3 stores y in descending order; flip y too so the coordinate
+    # BedMachine stores y in descending order; flip y too so the coordinate
     # vector stays consistent with the flipped data arrays (ascending y).
     bed = reverse(bed, dims = 2)
     geoid = reverse(geoid, dims = 2)
@@ -46,7 +46,7 @@ function init_bedmachine(params)
     h = reverse(h, dims = 2)
     y = reverse(y)
 
-    # Create rock mask (mask=1 in BedMachine v3 indicates rock
+    # Create rock mask (mask=1 in BedMachine indicates rock)
     rockmask = zeros(size(mask))
     rockmask[mask .== 1] .= 1
 
@@ -55,27 +55,25 @@ function init_bedmachine(params)
     dy_full = y[2] - y[1]
     nx_full = length(x)
     ny_full = length(y)
-    x0_full = x[1] - 0.5 * dx_full
-    y0_full = y[1] - 0.5 * dy_full
 
     x_full = x
     y_full = y
 
-    i_pole = floor(Int, -x0_full / dx_full + 0.5)
-    j_pole = floor(Int, -y0_full / dy_full + 0.5)
+    # Grid spacing: keep every `step`-th BedMachine point, with `step` chosen
+    # so that step * dx_full is as close as possible to the requested dx.
+    # The domain is cut to the chosen basins later (SetupData.jl).
+    if dx_full != dy_full
+        error("BedMachine grid is not square (dx = $dx_full m, dy = $dy_full m); only square cells are supported.")
+    end
 
+    dx = get(params, :dx, 10000.0)
+    step = max(1, round(Int, dx / dx_full))
+    if step * dx_full != dx
+        @warn "Requested dx = $dx m is not a multiple of the BedMachine spacing ($dx_full m); using $(step * dx_full) m."
+    end
 
-    # Subsampling
-    sub_samp = get(params, :sub_samp, 8)
-    sub_samp_index_x = get(params, :sub_samp_index_x, 0)
-    sub_samp_index_y = get(params, :sub_samp_index_y, 0)
-
-    # Domain size parameters (these may need adjustment for ALBMAP)
-    domain_half_width = 2819  # Half-width in grid points
-    domain_half_height = 2419  # Half-height in grid points
-
-    isub = i_pole .+ 2 * sub_samp .* (-floor(Int, (domain_half_width * 2) / (2 * sub_samp)):floor(Int, (domain_half_width * 2) / (2 * sub_samp)))
-    jsub = j_pole .+ 2 * sub_samp .* (-floor(Int, (domain_half_height * 2) / (2 * sub_samp)):floor(Int, (domain_half_height * 2) / (2 * sub_samp)))
+    isub = 1:step:nx_full
+    jsub = 1:step:ny_full
 
     # Subsample all arrays
     bed = bed[isub, jsub]
@@ -122,36 +120,13 @@ function init_bedmachine(params)
         )
     )
 
-    # Load dhdt data via dispatch
+    # ── dh/dt ─────────────────────────────────────────────────────────
     dhdt_source = get(params, :dhdt_source, SmithDhdt())
-    dhdt_file = get(params, :dhdt_file, default_path(SmithDhdt()))
-    smith_data = load_data(dhdt_source, dhdt_file)
+    dhdt_file = get(params, :dhdt_file, default_path(dhdt_source))
+    dhdt_data = load_data(dhdt_source, dhdt_file; time = get(params, :time, nothing))
 
-    if smith_data !== nothing
-        # Interpolate grounded data
-        fdhdt_grnd = .!isnan.(smith_data.grnd_dhdt)
-        dhdt_grnd = interpolate_to_grid(
-            smith_data.grnd_xx[fdhdt_grnd][:],
-            smith_data.grnd_yy[fdhdt_grnd][:],
-            smith_data.grnd_dhdt[fdhdt_grnd][:],
-            Gh.xx, Gh.yy
-        )
-
-        # Interpolate floating data
-        fdhdt_flt = .!isnan.(smith_data.flt_dhdt)
-        dhdt_flt = interpolate_to_grid(
-            smith_data.flt_xx[fdhdt_flt][:],
-            smith_data.flt_yy[fdhdt_flt][:],
-            smith_data.flt_dhdt[fdhdt_flt][:],
-            Gh.xx, Gh.yy
-        )
-
-        # Combine based on surfType: floating (2) uses flt, grounded (1 or 4) uses grnd
-        dhdt = zeros(size(Gh.surfType))
-        dhdt[Gh.surfType .== 2] .= dhdt_flt[Gh.surfType .== 2]
-        dhdt[(Gh.surfType .== 1) .| (Gh.surfType .== 4)] .= dhdt_grnd[(Gh.surfType .== 1) .| (Gh.surfType .== 4)]
-
-        Gh = merge(Gh, (dhdt = dhdt,))
+    if dhdt_data !== nothing
+        Gh = merge(Gh, (dhdt = dhdt_on_grid(dhdt_source, dhdt_data, Gh),))
     else
         # NoData or files not found — use zeros
         Gh = merge(Gh, (dhdt = zeros(size(Gh.surfType)),))
@@ -216,8 +191,8 @@ Load accumulation, basin, and surface temperature data via dispatch on source ty
 function load_additional_datasets(Gh, params)
     # ── Accumulation ──────────────────────────────────────────────────
     acc_source = get(params, :accumulation_source, ArthernAccumulation())
-    acc_file = get(params, :accumulation_file, default_path(ArthernAccumulation()))
-    acc_data = load_data(acc_source, acc_file)
+    acc_file = get(params, :accumulation_file, default_path(acc_source))
+    acc_data = load_data(acc_source, acc_file; time = get(params, :time, nothing))
 
     if acc_data !== nothing
         Gh = merge(Gh, (a_Arthern = interpolate_to_grid(acc_data.x, acc_data.y, acc_data.acc, Gh.xx, Gh.yy),))
@@ -228,25 +203,25 @@ function load_additional_datasets(Gh, params)
 
     # ── Drainage basins ───────────────────────────────────────────────
     basins_source = get(params, :basins_source, ZwallyBasins())
-    basins_file = get(params, :basins_file, default_path(ZwallyBasins()))
-    basins_data = load_data(basins_source, basins_file)
+    basins_file = get(params, :basins_file, default_path(basins_source))
+    basin_id = basins_on_grid(basins_source, basins_file, Gh)
 
-    if basins_data !== nothing
-        Gh = merge(Gh, (basin_id = interpolate_to_grid(basins_data.xx, basins_data.yy, basins_data.basins, Gh.xx, Gh.yy),))
+    if basin_id !== nothing
+        Gh = merge(Gh, (basin_id = basin_id,))
     else
         @warn "Basin data skipped (source: $(typeof(basins_source))). Using zeros."
         Gh = merge(Gh, (basin_id = zeros(size(Gh.xx)),))
     end
 
-    # ── Surface temperature / mean-annual temperature (ALBMAP) ────────
+    # ── Surface temperature (mean annual) ─────────────────────────────
     geom_source = get(params, :surface_temp_source, ALBMAPv1())
-    geom_file = get(params, :surface_temp_file, default_path(ALBMAPv1()))
+    geom_file = get(params, :surface_temp_file, default_path(geom_source))
 
     if geom_source isa NoData
-        error("Surface temperature source (e.g. ALBMAP) is required and cannot be NoData.")
+        error("Surface temperature source is required and cannot be NoData.")
     end
 
-    geom_data = load_data(geom_source, geom_file)
+    geom_data = load_data(geom_source, geom_file; time = get(params, :time, nothing))
     Gh = merge(Gh, (Tma = interpolate_to_grid(geom_data.xx[:], geom_data.yy[:], geom_data.Tma[:], Gh.xx, Gh.yy),))
 
     return Gh
@@ -318,8 +293,8 @@ function load_velocity_data(Gu, Gv, Gh, params)
     sub_samp = get(params, :sub_samp, 8)
 
     vel_source = get(params, :velocity_source, MEaSUREs())
-    vel_file = get(params, :velocity_file, default_path(MEaSUREs()))
-    vel_data = load_data(vel_source, vel_file)
+    vel_file = get(params, :velocity_file, default_path(vel_source))
+    vel_data = load_data(vel_source, vel_file; time = get(params, :time, nothing))
 
     if vel_data !== nothing
         vx = vel_data.vx
