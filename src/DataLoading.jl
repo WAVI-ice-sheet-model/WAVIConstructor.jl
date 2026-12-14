@@ -444,22 +444,23 @@ function load_data(
 end
 
 """
-    load_data(::ITSLIVE, folder::String; time = nothing, gaps = (...))
+    load_data(::ITSLIVE, folder::String; time = nothing, box = nothing, step = 1, gaps = (...))
 
 Load the ITS_LIVE v2 annual velocity mosaics for Greenland (region RGI05A, 120 m) from a
 folder of yearly files, `ITS_LIVE_velocity_120m_RGI05A_<year>_v02.nc`: `vx` and `vy`
 (m/yr) for the chosen year, or the mean over the years of a timeframe.
 
 The files are read as one dataset with a new `year` dimension, and only the chosen years
-are read. `y` runs north to south. A cell without data is `NaN`; in a timeframe, a cell is
-the mean of its years with data if it has data in at least 75 % of the years, otherwise
-`NaN`. Change this with `gaps`.
+are read. With `box` and `step`, only every `step`-th pixel inside `box` is read, counted
+from the first pixel of the file (see `box_ranges`). `y` runs north to south. A cell
+without data is `NaN`; in a timeframe, a cell is the mean of its years with data if it
+has data in at least 75 % of the years, otherwise `NaN`. Change this with `gaps`.
 
 # Returns
 A `NamedTuple`: `(x, y, vx, vy)`, with 1D `x`/`y` of the regular grid.
 """
 function load_data(
-        ::ITSLIVE, folder::String; time = nothing,
+        ::ITSLIVE, folder::String; time = nothing, box = nothing, step = 1,
         gaps = (min_valid = 0.75, seasons = (), min_valid_season = 0)
     )
     pattern = r"^ITS_LIVE_velocity_120m_RGI05A_(\d{4})_v02\.nc$"
@@ -474,9 +475,12 @@ function load_data(
             units = ds[name].attrib["units"]
             units == "meter/year" || error("Expected $(name) in meter/year, got $(units).")
         end
-        vx = select_time(ds["vx"], times, time, :mean; by = year, gaps = gaps)
-        vy = select_time(ds["vy"], times, time, :mean; by = year, gaps = gaps)
-        (x = ds["x"][:], y = ds["y"][:], vx = vx, vy = vy)
+        x = ds["x"][:]
+        y = ds["y"][:]
+        rows, cols = box_ranges(x, y, box, step)
+        vx = select_time(view(ds["vx"], rows, cols, :), times, time, :mean; by = year, gaps = gaps)
+        vy = select_time(view(ds["vy"], rows, cols, :), times, time, :mean; by = year, gaps = gaps)
+        (x = x[rows], y = y[cols], vx = vx, vy = vy)
     end
 end
 
