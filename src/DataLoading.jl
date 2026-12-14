@@ -418,11 +418,13 @@ function load_data(::MEaSUREs, filename::String; time = nothing, box = nothing, 
 end
 
 """
-    load_data(::MegathonGrIS, path::String; time = nothing, gaps = (...))
+    load_data(::MegathonGrIS, path::String; time = nothing, box = nothing, step = 1, gaps = (...))
 
 Load the Leeds monthly Greenland ice velocity (Megathon GrIS v1.0) from a plain Zarr
 store: `vx_myr` and `vy_myr` (m/yr, 100 m), averaged over the chosen `time`, each
-month by its number of days.
+month by its number of days. With `box` and `step`, only the pixels inside `box` are
+read and every `step`-th of them is returned, counted from the first pixel of the store
+(see `box_ranges`).
 
 The store names neither its CRS nor the velocity units: the coordinates fit EPSG:3413
 and the variable names say m/yr. `y` runs north to south. Cells without data are `NaN`;
@@ -435,16 +437,22 @@ them with `gaps`.
 A `NamedTuple`: `(x, y, vx, vy)`, with 1D `x`/`y` of the regular grid.
 """
 function load_data(
-        ::MegathonGrIS, path::String; time = nothing,
+        ::MegathonGrIS, path::String; time = nothing, box = nothing, step = 1,
         gaps = (min_valid = 0.75, seasons = (summer = 6:8, winter = (12, 1, 2)), min_valid_season = 0.5)
     )
     store = zopen(path)
     units = store["time"].attrs["units"]
     startswith(units, "days since ") || error("Expected time in days since a date, got $(units).")
     times = Date(chopprefix(units, "days since ")) .+ Day.(store["time"][:])
-    vx = select_time(store["vx_myr"], times, time, :mean; weight = daysinmonth, gaps = gaps)
-    vy = select_time(store["vy_myr"], times, time, :mean; weight = daysinmonth, gaps = gaps)
-    return (x = store["x"][:], y = store["y"][:], vx = vx, vy = vy)
+    x = store["x"][:]
+    y = store["y"][:]
+    rows, cols = box_ranges(x, y, box, step)
+    # Strided reads from the Zarr store are slow: read the block from the first to the last
+    # picked pixel and keep every step-th pixel after averaging (the same pixels as rows/cols).
+    block = (first(rows):last(rows), first(cols):last(cols))
+    vx = select_time(view(store["vx_myr"], block..., :), times, time, :mean; weight = daysinmonth, gaps = gaps)[1:step:end, 1:step:end]
+    vy = select_time(view(store["vy_myr"], block..., :), times, time, :mean; weight = daysinmonth, gaps = gaps)[1:step:end, 1:step:end]
+    return (x = x[rows], y = y[cols], vx = vx, vy = vy)
 end
 
 """
