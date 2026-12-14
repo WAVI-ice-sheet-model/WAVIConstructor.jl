@@ -9,7 +9,7 @@ using Interpolations
 using WAVI
 
 using WAVIConstructor.DataSources
-using WAVIConstructor.DataLoading: load_data, interpolate_to_grid, interpolate_regular_grid_nearest, interpolate_temperature, basins_on_grid, dhdt_on_grid
+using WAVIConstructor.DataLoading: load_data, interpolate_to_grid, interpolate_regular_grid_nearest, interpolate_temperature, basins_on_grid, dhdt_on_grid, region_extent
 
 """
     init_bedmachine(params)
@@ -74,6 +74,19 @@ function init_bedmachine(params)
 
     isub = 1:step:nx_full
     jsub = 1:step:ny_full
+
+    # Keep only the grid points in the box around the chosen basins, padded by 10 cells
+    # (the clipping later keeps 3 around the ice). Cutting the subsampled points keeps the
+    # cell centres those of the full grid. No box (e.g. Zwally basins): the whole grid.
+    basins_source = get(params, :basins_source, ZwallyBasins())
+    basins_file = get(params, :basins_file, default_path(basins_source))
+    box = region_extent(basins_source, basins_file, get(params, :basins, 1:27))
+    if box !== nothing
+        pad = 10 * step * dx_full
+        isub = filter(i -> box.xmin - pad <= x_full[i] <= box.xmax + pad, isub)
+        jsub = filter(j -> box.ymin - pad <= y_full[j] <= box.ymax + pad, jsub)
+        @info "Grid cut to the chosen basins: x $(x_full[first(isub)]) to $(x_full[last(isub)]), y $(y_full[first(jsub)]) to $(y_full[last(jsub)]) ($(length(isub)) × $(length(jsub)) cells)"
+    end
 
     # Subsample all arrays
     bed = bed[isub, jsub]
