@@ -11,7 +11,7 @@ import Dates: Date, Day, Month, month, yearmonth, year, daysinmonth
 
 using WAVIConstructor.DataSources
 
-export load_data, interpolate_to_grid, interpolate_regular_grid_nearest, interpolate_temperature, geotiff_read_axis_only, basins_on_grid, dhdt_on_grid
+export load_data, interpolate_to_grid, interpolate_regular_grid_nearest, interpolate_temperature, geotiff_read_axis_only, basins_on_grid, dhdt_on_grid, region_extent
 
 # ── Time selection ───────────────────────────────────────────────────
 
@@ -901,6 +901,35 @@ function basins_on_grid(source::MouginotBasins, filename::String, Gh)
         end
     end
     return basins
+end
+
+"""
+    region_extent(source, filename, basins)
+
+The bounding box `(xmin, xmax, ymin, ymax)` of the chosen basins, in the basin source's
+projection, or `nothing` for the whole domain.
+
+For the Mouginot basins: the box around the chosen regions' polygons, without the
+peripheral ice caps (as in `basins_on_grid`). `basins` are region names (`["CE"]`) or
+their numbers. Other sources: `nothing`.
+"""
+region_extent(::DataSource, filename::String, basins) = nothing
+
+function region_extent(source::MouginotBasins, filename::String, basins)
+    names = region_names(source)[basin_numbers(source, basins)]
+    regions = join(("'$(name)'" for name in names), ", ")
+    xmin, xmax, ymin, ymax = Inf, -Inf, Inf, -Inf
+    ArchGDAL.read(filename) do dataset
+        layer = ArchGDAL.getlayer(dataset, 0)
+        ArchGDAL.setattributefilter!(layer, "SUBREGION1 IN ($(regions)) AND NAME NOT LIKE 'ICE_CAPS%'")
+        for feature in layer
+            e = ArchGDAL.envelope(ArchGDAL.getgeom(feature))
+            xmin, xmax = min(xmin, e.MinX), max(xmax, e.MaxX)
+            ymin, ymax = min(ymin, e.MinY), max(ymax, e.MaxY)
+        end
+    end
+    isfinite(xmin) || error("No basin polygons for $(names) in $(filename).")
+    return (xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax)
 end
 
 """
