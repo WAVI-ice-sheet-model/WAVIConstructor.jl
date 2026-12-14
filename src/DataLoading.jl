@@ -362,6 +362,21 @@ function load_data(::BISICLESTemps, filename::String; scale_xy::Real = 1000)
 end
 
 """
+    box_ranges(x, y, box, step)
+
+Indices of every `step`-th point of the axes `x` and `y`, counted from the first point,
+that lie inside `box` (`xmin`, `xmax`, `ymin`, `ymax`), as ranges. With `box = nothing`,
+every `step`-th point of the whole axes. Works for ascending and descending axes.
+"""
+function box_ranges(x, y, box, step)
+    box === nothing && return 1:step:length(x), 1:step:length(y)
+    i = filter(i -> box.xmin <= x[i] <= box.xmax, 1:step:length(x))
+    j = filter(j -> box.ymin <= y[j] <= box.ymax, 1:step:length(y))
+    (isempty(i) || isempty(j)) && error("No data inside the box $(box).")
+    return first(i):step:last(i), first(j):step:last(j)
+end
+
+"""
     load_data(::MEaSUREs, filename::String; time = nothing)
 
 Load ice-velocity data from a MEaSUREs NetCDF file. `time` is not used: the map has no
