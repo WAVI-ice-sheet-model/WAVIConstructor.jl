@@ -37,15 +37,6 @@ Julia port of MATLAB get_setup_data function.
 - Writes output files for Julia inversion in the requested format(s)
 """
 function setup_wavi_data(params; output_path = "outputs", edge = 3, output_format = nothing)
-    # Validate subsampling parameters
-    sub_samp = get(params, :sub_samp, 8)
-    sub_samp_index_x = get(params, :sub_samp_index_x, 0)
-    sub_samp_index_y = get(params, :sub_samp_index_y, 0)
-
-    if sub_samp_index_x >= 2 * sub_samp
-        error("The subsamp index has to be less than twice the subSamp: exiting")
-    end
-
     # Initialise grids using relevant datasets
     bed_source = get(params, :bed_source, BedMachineV3())
     if bed_source isa NoData
