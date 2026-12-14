@@ -27,41 +27,19 @@ function init_bedmachine(params)
     bed_source = get(params, :bed_source, BedMachineV3())
     bed_file = get(params, :bed_file, default_path(bed_source))
 
-    bm = load_data(bed_source, bed_file)
-    bed = bm.bed
-    x = bm.x
-    y = bm.y
-    geoid = bm.geoid
-    mask = bm.mask
-    h = bm.thickness
-    s = bm.surface
-
-    # Flip arrays to match MATLAB's fliplr (reverse along dimension 2 = columns/y-axis).
-    # BedMachine stores y in descending order; flip y too so the coordinate
-    # vector stays consistent with the flipped data arrays (ascending y).
-    bed = reverse(bed, dims = 2)
-    geoid = reverse(geoid, dims = 2)
-    mask = reverse(mask, dims = 2)
-    s = reverse(s, dims = 2)
-    h = reverse(h, dims = 2)
-    y = reverse(y)
-
-    # Create rock mask (mask=1 in BedMachine indicates rock)
-    rockmask = zeros(size(mask))
-    rockmask[mask .== 1] .= 1
-
-    # Grid parameters derived from loaded BedMachine data
-    dx_full = x[2] - x[1]
-    dy_full = y[2] - y[1]
-    nx_full = length(x)
-    ny_full = length(y)
-
-    x_full = x
-    y_full = y
+    # Coordinates of the full BedMachine grid. BedMachine stores y in descending order;
+    # the grid uses ascending y (MATLAB's fliplr), so y is flipped here and the data below.
+    x_full, y_file = NCDataset(bed_file) do ds
+        ds["x"][:], ds["y"][:]
+    end
+    y_full = reverse(y_file)
+    dx_full = x_full[2] - x_full[1]
+    dy_full = y_full[2] - y_full[1]
+    nx_full = length(x_full)
+    ny_full = length(y_full)
 
     # Grid spacing: keep every `step`-th BedMachine point, with `step` chosen
     # so that step * dx_full is as close as possible to the requested dx.
-    # The domain is cut to the chosen basins later (SetupData.jl).
     if dx_full != dy_full
         error("BedMachine grid is not square (dx = $dx_full m, dy = $dy_full m); only square cells are supported.")
     end
@@ -83,21 +61,34 @@ function init_bedmachine(params)
     box = region_extent(basins_source, basins_file, get(params, :basins, 1:27))
     if box !== nothing
         pad = 10 * step * dx_full
-        isub = filter(i -> box.xmin - pad <= x_full[i] <= box.xmax + pad, isub)
-        jsub = filter(j -> box.ymin - pad <= y_full[j] <= box.ymax + pad, jsub)
+        isub = isub[findfirst(i -> x_full[i] >= box.xmin - pad, isub):findlast(i -> x_full[i] <= box.xmax + pad, isub)]
+        jsub = jsub[findfirst(j -> y_full[j] >= box.ymin - pad, jsub):findlast(j -> y_full[j] <= box.ymax + pad, jsub)]
         @info "Grid cut to the chosen basins: x $(x_full[first(isub)]) to $(x_full[last(isub)]), y $(y_full[first(jsub)]) to $(y_full[last(jsub)]) ($(length(isub)) × $(length(jsub)) cells)"
     end
 
-    # Subsample all arrays
-    bed = bed[isub, jsub]
-    h = h[isub, jsub]
-    s = s[isub, jsub]
-    rockmask = rockmask[isub, jsub]
-    geoid = geoid[isub, jsub]
-    mask = mask[isub, jsub]
+    # Read only these grid points. In the file, ascending-y index j is column ny_full + 1 - j.
+    bm = load_data(bed_source, bed_file; rows = isub, cols = reverse(ny_full + 1 .- jsub))
+    bed = bm.bed
+    x = bm.x
+    y = bm.y
+    geoid = bm.geoid
+    mask = bm.mask
+    h = bm.thickness
+    s = bm.surface
 
-    x = x_full[isub]
-    y = y_full[jsub]
+    # Flip arrays to match MATLAB's fliplr (reverse along dimension 2 = columns/y-axis).
+    # BedMachine stores y in descending order; flip y too so the coordinate
+    # vector stays consistent with the flipped data arrays (ascending y).
+    bed = reverse(bed, dims = 2)
+    geoid = reverse(geoid, dims = 2)
+    mask = reverse(mask, dims = 2)
+    s = reverse(s, dims = 2)
+    h = reverse(h, dims = 2)
+    y = reverse(y)
+
+    # Create rock mask (mask=1 in BedMachine indicates rock)
+    rockmask = zeros(size(mask))
+    rockmask[mask .== 1] .= 1
 
     # Create H-grid structure
     Gh = create_h_grid(x, y, bed, h, s, geoid, rockmask, mask, params)

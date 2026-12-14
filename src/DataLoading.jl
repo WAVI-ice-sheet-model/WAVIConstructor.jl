@@ -276,23 +276,24 @@ function load_data(::CARRA2SkinTemp, filename::String; time = nothing)
 end
 
 """
-    load_data(::BedMachineV3, filename::String)
+    load_data(::BedMachineV3, filename::String; rows = :, cols = :)
 
-Load BedMachine v3 NetCDF variables.
+Load BedMachine v3 NetCDF variables. `rows` and `cols` are the indices to read along `x`
+and `y` (in the file's order; default: all).
 
 # Returns
 A `NamedTuple`: `(bed, x, y, geoid, mask, thickness, surface)`
 """
-function load_data(::BedMachineV3, filename::String)
+function load_data(::BedMachineV3, filename::String; rows = :, cols = :)
     ds = NCDataset(filename)
     try
-        bed = Array(ds["bed"])
-        x = Array(ds["x"])
-        y = Array(ds["y"])
-        geoid = Array(ds["geoid"])
-        mask = Array(ds["mask"])
-        surface = Array(ds["surface"])
-        thickness = Array(ds["thickness"])
+        bed = ds["bed"][rows, cols]
+        x = ds["x"][rows]
+        y = ds["y"][cols]
+        geoid = ds["geoid"][rows, cols]
+        mask = ds["mask"][rows, cols]
+        surface = ds["surface"][rows, cols]
+        thickness = ds["thickness"][rows, cols]
         return (
             bed = bed, x = x, y = y, geoid = geoid, mask = mask,
             thickness = thickness, surface = surface,
@@ -303,9 +304,10 @@ function load_data(::BedMachineV3, filename::String)
 end
 
 """
-    load_data(::BedMachineGreenland, filename::String)
+    load_data(::BedMachineGreenland, filename::String; rows = :, cols = :)
 
-Load BedMachine Greenland NetCDF variables.
+Load BedMachine Greenland NetCDF variables. `rows` and `cols` are the indices to read along `x`
+and `y` (in the file's order; default: all).
 
 Same variables and layout as BedMachine Antarctica. Coordinates are
 converted from Int32 to Float64, and `bed` to a plain Float32 array
@@ -315,16 +317,16 @@ converted from Int32 to Float64, and `bed` to a plain Float32 array
 # Returns
 A `NamedTuple`: `(bed, x, y, geoid, mask, thickness, surface)`
 """
-function load_data(::BedMachineGreenland, filename::String)
+function load_data(::BedMachineGreenland, filename::String; rows = :, cols = :)
     ds = NCDataset(filename)
     try
-        bed = nomissing(Array(ds["bed"]))
-        x = Float64.(Array(ds["x"]))
-        y = Float64.(Array(ds["y"]))
-        geoid = Array(ds["geoid"])
-        mask = Array(ds["mask"])
-        surface = Array(ds["surface"])
-        thickness = Array(ds["thickness"])
+        bed = nomissing(ds["bed"][rows, cols])
+        x = Float64.(ds["x"][rows])
+        y = Float64.(ds["y"][cols])
+        geoid = ds["geoid"][rows, cols]
+        mask = ds["mask"][rows, cols]
+        surface = ds["surface"][rows, cols]
+        thickness = ds["thickness"][rows, cols]
         return (
             bed = bed, x = x, y = y, geoid = geoid, mask = mask,
             thickness = thickness, surface = surface,
