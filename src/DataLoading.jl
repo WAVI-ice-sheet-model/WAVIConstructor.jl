@@ -377,21 +377,25 @@ function box_ranges(x, y, box, step)
 end
 
 """
-    load_data(::MEaSUREs, filename::String; time = nothing)
+    load_data(::MEaSUREs, filename::String; time = nothing, box = nothing, step = 1)
 
 Load ice-velocity data from a MEaSUREs NetCDF file. `time` is not used: the map has no
-time dimension.
+time dimension. With `box` and `step`, only every `step`-th pixel inside `box` is read,
+counted from the first pixel of the file (see `box_ranges`).
 
 # Returns
 A `NamedTuple`: `(xx, yy, vx, vy)`
 """
-function load_data(::MEaSUREs, filename::String; time = nothing)
+function load_data(::MEaSUREs, filename::String; time = nothing, box = nothing, step = 1)
     ds = NCDataset(filename)
     try
         Measures_x = Array(ds["x"])
         Measures_y = Array(ds["y"])
-        VX_raw = Array(ds["VX"])
-        VY_raw = Array(ds["VY"])
+        rows, cols = box_ranges(Measures_x, Measures_y, box, step)
+        Measures_x = Measures_x[rows]
+        Measures_y = Measures_y[cols]
+        VX_raw = ds["VX"][rows, cols]
+        VY_raw = ds["VY"][rows, cols]
 
         # MEaSUREs uses _FillValue = 0.f for no-data pixels.
         # NCDatasets converts those to `missing`; we convert to 0.0 to match
