@@ -295,26 +295,27 @@ Load ice velocity data via dispatch on the velocity source type.
 """
 function load_velocity_data(Gu, Gv, Gh, params)
     sub_samp = get(params, :sub_samp, 8)
+    step = sub_samp < 1.0 ? 1 : sub_samp
 
     vel_source = get(params, :velocity_source, MEaSUREs())
     vel_file = get(params, :velocity_file, default_path(vel_source))
-    vel_data = load_data(vel_source, vel_file; time = get(params, :time, nothing))
+
+    # Box around the u and v points, 10 grid cells wider on each side: the loaders read only
+    # the velocity pixels in it, every step-th one.
+    pad = 10 * Gh.dx
+    box = (
+        xmin = min(minimum(Gu.xx), minimum(Gv.xx)) - pad,
+        xmax = max(maximum(Gu.xx), maximum(Gv.xx)) + pad,
+        ymin = min(minimum(Gu.yy), minimum(Gv.yy)) - pad,
+        ymax = max(maximum(Gu.yy), maximum(Gv.yy)) + pad,
+    )
+    vel_data = load_data(vel_source, vel_file; time = get(params, :time, nothing), box = box, step = step)
 
     if vel_data !== nothing
-        vx = vel_data.vx
-        vy = vel_data.vy
-
-        # Subsampled 1-D coordinate axes and 2-D value arrays
-        step = sub_samp < 1.0 ? 1 : sub_samp
-        xs = vel_data.x[1:step:end]
-        ys = vel_data.y[1:step:end]
-        vx_sub = vx[1:step:end, 1:step:end]
-        vy_sub = vy[1:step:end, 1:step:end]
-
         # Use regular-grid nearest-neighbour with MATLAB-style round-half-up
         # tie-breaking (floor(f+0.5)) to replicate TriScatteredInterp behaviour.
-        u_data = interpolate_regular_grid_nearest(xs, ys, vx_sub, Gu.xx, Gu.yy)
-        v_data = interpolate_regular_grid_nearest(xs, ys, vy_sub, Gv.xx, Gv.yy)
+        u_data = interpolate_regular_grid_nearest(vel_data.x, vel_data.y, vel_data.vx, Gu.xx, Gu.yy)
+        v_data = interpolate_regular_grid_nearest(vel_data.x, vel_data.y, vel_data.vy, Gv.xx, Gv.yy)
         # Points outside the MEaSUREs bounding box get NaN.  Leave them as NaN
         # here so that replace_nans_in_clipped_velocity can write -9999 for
         # those cells, matching MATLAB's output.  The mask excludes both NaN
