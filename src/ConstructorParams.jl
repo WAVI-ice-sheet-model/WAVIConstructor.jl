@@ -19,20 +19,20 @@ Use `NoData()` for optional categories you want to skip.
 
 # Data-source fields
 
-| Field          | Category              | Required? | Default source          |
-|:---------------|:----------------------|:----------|:------------------------|
-| `bed`          | Bed topography        | yes       | `BedMachineV3()`        |
-| `surface_temp` | Surface temperature   | yes       | `ALBMAPv1()`            |
-| `temperature`  | 3-D temperature       | yes       | `FrankTemps()`          |
-| `velocity`     | Ice velocity          | no        | `MEaSUREs()`            |
-| `accumulation` | Snow accumulation     | no        | `ArthernAccumulation()` |
-| `dhdt`         | Elevation change rate | no        | `SmithDhdt()`           |
-| `basins`       | Drainage basins       | no        | `ZwallyBasins()`        |
+| Field          | Category              | Required? | Default: `Antarctica()` | Default: `Greenland()`  |
+|:---------------|:----------------------|:----------|:------------------------|:------------------------|
+| `bed`          | Bed topography        | yes       | `BedMachineV3()`        | `BedMachineGreenland()` |
+| `surface_temp` | Surface temperature   | yes       | `ALBMAPv1()`            | `CARRA2SkinTemp()`      |
+| `temperature`  | 3-D temperature       | yes       | `FrankTemps()`          | `SurfaceTempColumn()`   |
+| `velocity`     | Ice velocity          | no        | `MEaSUREs()`            | `ITSLIVE()`             |
+| `accumulation` | Snow accumulation     | no        | `ArthernAccumulation()` | `CISSEMBEL()`           |
+| `dhdt`         | Elevation change rate | no        | `SmithDhdt()`           | `ESACCIDhdt()`          |
+| `basins`       | Drainage basins       | no        | `ZwallyBasins()`        | `MouginotBasins()`      |
 
 # Other fields
 
 ## Ice sheet
-- `ice_sheet`: the ice sheet the run is for, `Greenland()` or `Antarctica()`. Not given (`nothing`): Antarctica, with a warning.
+- `ice_sheet`: the ice sheet the run is for, `Greenland()` or `Antarctica()`. It sets the default sources (table above). Not given: Antarctica, with a warning.
 
 ## Grid Parameters
 - `dx::Float64`: Grid spacing in metres
@@ -56,16 +56,17 @@ Use `NoData()` for optional categories you want to skip.
 """
 Base.@kwdef struct ConstructorParams
     # ── Ice sheet ────────────────────────────────────────────────────
-    ice_sheet::Union{Nothing, IceSheet} = nothing
+    ice_sheet::IceSheet = resolve_ice_sheet(nothing)  # not given: Antarctica, with a warning
 
     # ── Data sources (SourceConfig per category) ─────────────────────
-    bed::SourceConfig{<:Union{BedSource, NoData}} = SourceConfig(BedMachineV3())
-    surface_temp::SourceConfig{<:Union{SurfaceTempSource, NoData}} = SourceConfig(ALBMAPv1())
-    temperature::SourceConfig{<:Union{TemperatureSource, NoData}} = SourceConfig(FrankTemps())
-    velocity::SourceConfig{<:Union{VelocitySource, NoData}} = SourceConfig(MEaSUREs())
-    accumulation::SourceConfig{<:Union{AccumulationSource, NoData}} = SourceConfig(ArthernAccumulation())
-    dhdt::SourceConfig{<:Union{DhDtSource, NoData}} = SourceConfig(SmithDhdt())
-    basins::SourceConfig{<:Union{BasinSource, NoData}} = SourceConfig(ZwallyBasins())
+    # Not given: the ice sheet's source from default_sources
+    bed::SourceConfig{<:Union{BedSource, NoData}} = SourceConfig(default_sources(ice_sheet).bed)
+    surface_temp::SourceConfig{<:Union{SurfaceTempSource, NoData}} = SourceConfig(default_sources(ice_sheet).surface_temp)
+    temperature::SourceConfig{<:Union{TemperatureSource, NoData}} = SourceConfig(default_sources(ice_sheet).temperature)
+    velocity::SourceConfig{<:Union{VelocitySource, NoData}} = SourceConfig(default_sources(ice_sheet).velocity)
+    accumulation::SourceConfig{<:Union{AccumulationSource, NoData}} = SourceConfig(default_sources(ice_sheet).accumulation)
+    dhdt::SourceConfig{<:Union{DhDtSource, NoData}} = SourceConfig(default_sources(ice_sheet).dhdt)
+    basins::SourceConfig{<:Union{BasinSource, NoData}} = SourceConfig(default_sources(ice_sheet).basins)
 
     # ── Grid parameters ──────────────────────────────────────────────
     dx::Float64 = 10000.0
@@ -151,6 +152,31 @@ function resolve_ice_sheet(::Nothing)
     return Antarctica()
 end
 
+"""
+    default_sources(ice_sheet)
+
+The source each data-source field of `ConstructorParams` gets when it is not given, as a
+`NamedTuple` with one entry per field.
+"""
+default_sources(::Antarctica) = (
+    bed = BedMachineV3(),
+    surface_temp = ALBMAPv1(),
+    temperature = FrankTemps(),
+    velocity = MEaSUREs(),
+    accumulation = ArthernAccumulation(),
+    dhdt = SmithDhdt(),
+    basins = ZwallyBasins(),
+)
+default_sources(::Greenland) = (
+    bed = BedMachineGreenland(),
+    surface_temp = CARRA2SkinTemp(),
+    temperature = SurfaceTempColumn(),
+    velocity = ITSLIVE(),
+    accumulation = CISSEMBEL(),
+    dhdt = ESACCIDhdt(),
+    basins = MouginotBasins(),
+)
+
 # ── Auto-wrapping helper ─────────────────────────────────────────────
 
 # Source-config fields on ConstructorParams that accept auto-wrapping.
@@ -191,6 +217,7 @@ Data-source fields accept any of the following shorthands:
 # Example
 ```julia
 params = default_constructor_params(
+    ice_sheet   = Antarctica(),
     temperature = BISICLESTemps(),          # bare singleton — default path
     velocity    = (MEaSUREs(), "my/vel.nc"), # tuple — custom path
     dx          = 5000.0,
@@ -213,7 +240,7 @@ Uses coarse resolution and skips expensive datasets (velocity, dh/dt).
 - Basins: 0:27 (include basin 0 for missing Zwally data)
 - dh/dt: `NoData` (skipped)
 - Velocity: `NoData` (skipped)
-- Temperature: `FrankTemps` (default)
+- Other sources: the ice sheet's defaults (see [`ConstructorParams`](@ref))
 - Output: `wavi_input_test`
 
 # Example
