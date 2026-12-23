@@ -185,6 +185,28 @@ The basins `ConstructorParams` uses when `basin_ids` is not given: the whole ice
 default_basin_ids(::Antarctica) = 1:27
 default_basin_ids(::Greenland) = region_names(MouginotBasins())
 
+"""
+    check_sources(params, run_ice_sheet)
+
+Error if a data source in `params` is for another ice sheet than `run_ice_sheet`, listing
+every source that does not fit. Sources without a file (`ice_sheet(source)` is `nothing`)
+fit either.
+"""
+function check_sources(params, run_ice_sheet::IceSheet)
+    wrong = String[]
+    for field in _SOURCE_FIELDS
+        key = Symbol(field, :_source)
+        haskey(params, key) || continue
+        source = params[key]
+        source_ice_sheet = ice_sheet(source)
+        if source_ice_sheet !== nothing && source_ice_sheet != run_ice_sheet
+            push!(wrong, "$(key) $(source) is for $(source_ice_sheet)")
+        end
+    end
+    isempty(wrong) || error("Data sources do not fit ice_sheet = $(run_ice_sheet):\n  " * join(wrong, "\n  "))
+    return nothing
+end
+
 # ── Auto-wrapping helper ─────────────────────────────────────────────
 
 # Source-config fields on ConstructorParams that accept auto-wrapping.
