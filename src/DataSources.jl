@@ -22,6 +22,8 @@ export BedMachineV3, BedMachineGreenland, ALBMAPv1, CARRA2SkinTemp, FrankTemps, 
 export MEaSUREs, MegathonGrIS, ITSLIVE, ArthernAccumulation, CISSEMBEL, SmithDhdt, ESACCIDhdt, ZwallyBasins, MouginotBasins
 # Cross-cutting sentinel
 export NoData
+# Ice sheets
+export IceSheet, Greenland, Antarctica
 
 # ── Abstract hierarchy ────────────────────────────────────────────────
 
@@ -91,6 +93,23 @@ How many whole years before and after its stamp's year each time step covers, fo
 default) for steps that cover only their own year.
 """
 years_around(::DataSource) = 0
+
+# ── Ice sheets ────────────────────────────────────────────────────────
+
+"""
+    IceSheet
+
+The ice sheet a run is for. `epsg` gives its projection.
+"""
+abstract type IceSheet end
+
+"""Greenland, in NSIDC Sea Ice Polar Stereographic North (EPSG:3413)."""
+struct Greenland <: IceSheet end
+epsg(::Greenland) = 3413
+
+"""Antarctica, in Antarctic Polar Stereographic (EPSG:3031)."""
+struct Antarctica <: IceSheet end
+epsg(::Antarctica) = 3031
 
 # ── Concrete singletons ──────────────────────────────────────────────
 
