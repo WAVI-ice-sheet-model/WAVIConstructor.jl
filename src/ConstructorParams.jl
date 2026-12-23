@@ -36,7 +36,7 @@ Use `NoData()` for optional categories you want to skip.
 
 ## Grid Parameters
 - `dx::Float64`: Grid spacing in metres
-- `basin_ids`: Basin IDs (range or array), or region names for sources that have them (e.g. `["CE"]`)
+- `basin_ids`: Basin IDs (range or array), or region names for sources that have them (e.g. `["CE"]`). Not given: the whole ice sheet (`1:27` for Antarctica, all Mouginot regions for Greenland).
 
 ## Time
 - `time`: month to take from datasets with a time dimension: `Date(2015, 7)` for one month, or `(Date(2000, 1), Date(2009, 12))` for a timeframe (first and last month included). `nothing` (default) only works for datasets without a time dimension or with a single time step.
@@ -70,7 +70,7 @@ Base.@kwdef struct ConstructorParams
 
     # ── Grid parameters ──────────────────────────────────────────────
     dx::Float64 = 10000.0
-    basin_ids::Union{AbstractVector{<:Integer}, AbstractVector{<:AbstractString}} = 1:27
+    basin_ids::Union{AbstractVector{<:Integer}, AbstractVector{<:AbstractString}} = default_basin_ids(ice_sheet)  # not given: the whole ice sheet
 
     # ── Time ─────────────────────────────────────────────────────────
     time::Union{Nothing, Date, Tuple{Date, Date}} = nothing
@@ -176,6 +176,14 @@ default_sources(::Greenland) = (
     dhdt = ESACCIDhdt(),
     basins = MouginotBasins(),
 )
+
+"""
+    default_basin_ids(ice_sheet)
+
+The basins `ConstructorParams` uses when `basin_ids` is not given: the whole ice sheet.
+"""
+default_basin_ids(::Antarctica) = 1:27
+default_basin_ids(::Greenland) = region_names(MouginotBasins())
 
 # ── Auto-wrapping helper ─────────────────────────────────────────────
 
