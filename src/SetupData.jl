@@ -7,7 +7,7 @@ using Interpolations
 
 using WAVIConstructor.InitBedMachine: init_bedmachine
 using WAVIConstructor.DomainSelection: select_domain_wavi
-using WAVIConstructor.ParamHelpers: ConstructorParams, to_dict, resolve_ice_sheet, check_sources
+using WAVIConstructor.ParamHelpers: ConstructorParams, to_dict, resolve_ice_sheet, check_sources, fill_defaults
 using WAVIConstructor.DataSources: epsg, BedMachineV3, NoData, SurfaceTempColumn
 using WAVIConstructor.OutputWriting: write_output
 
@@ -29,6 +29,7 @@ Julia port of MATLAB get_setup_data function.
 - Modified grid structures (Gh, Gu, Gv, Gc) with clipped data
 
 # Notes
+- Inputs not given in `params` come from the ice sheet's defaults
 - Errors if a data source is for another ice sheet than `ice_sheet`
 - Calls init_bedmachine to initialize grids
 - Calls select_domain_wavi to select domain
@@ -39,8 +40,9 @@ Julia port of MATLAB get_setup_data function.
 """
 function setup_wavi_data(params; output_path = "outputs", edge = 3, output_format = nothing)
     # The ice sheet the run is for (Antarctica, with a warning, if not given);
-    # every data source must be for it
+    # inputs not given come from its defaults, and every data source must be for it
     ice_sheet = resolve_ice_sheet(get(params, :ice_sheet, nothing))
+    params = fill_defaults(params, ice_sheet)
     check_sources(params, ice_sheet)
 
     # Initialise grids using relevant datasets

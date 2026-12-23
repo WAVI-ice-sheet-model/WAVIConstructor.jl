@@ -207,6 +207,27 @@ function check_sources(params, run_ice_sheet::IceSheet)
     return nothing
 end
 
+"""
+    fill_defaults(params, run_ice_sheet)
+
+A copy of `params` as a `Dict`, with every data source, file and `basins` it does not give
+taken from `run_ice_sheet`'s defaults (`default_sources`, `default_path` of the source,
+`default_basin_ids`), and `ice_sheet` set to `run_ice_sheet`.
+"""
+function fill_defaults(params, run_ice_sheet::IceSheet)
+    filled = Dict{Symbol, Any}(pairs(params))
+    filled[:ice_sheet] = run_ice_sheet
+    sources = default_sources(run_ice_sheet)
+    for field in _SOURCE_FIELDS
+        source_key = Symbol(field, :_source)
+        file_key = Symbol(field, :_file)
+        haskey(filled, source_key) || (filled[source_key] = sources[field])
+        haskey(filled, file_key) || (filled[file_key] = default_path(filled[source_key]))
+    end
+    haskey(filled, :basins) || (filled[:basins] = default_basin_ids(run_ice_sheet))
+    return filled
+end
+
 # ── Auto-wrapping helper ─────────────────────────────────────────────
 
 # Source-config fields on ConstructorParams that accept auto-wrapping.
