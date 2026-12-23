@@ -24,8 +24,8 @@ Julia port of the MATLAB initBedmachineV3 function.
 Tuple of grid structures (Gh, Gu, Gv, Gc) with loaded data
 """
 function init_bedmachine(params)
-    bed_source = get(params, :bed_source, BedMachineV3())
-    bed_file = get(params, :bed_file, default_path(bed_source))
+    bed_source = params[:bed_source]
+    bed_file = params[:bed_file]
 
     # Coordinates of the full BedMachine grid. BedMachine stores y in descending order;
     # the grid uses ascending y (MATLAB's fliplr), so y is flipped here and the data below.
@@ -56,9 +56,9 @@ function init_bedmachine(params)
     # Keep only the grid points in the box around the chosen basins, padded by 10 cells
     # (the clipping later keeps 3 around the ice). Cutting the subsampled points keeps the
     # cell centres those of the full grid. No box (e.g. Zwally basins): the whole grid.
-    basins_source = get(params, :basins_source, ZwallyBasins())
-    basins_file = get(params, :basins_file, default_path(basins_source))
-    box = region_extent(basins_source, basins_file, get(params, :basins, 1:27))
+    basins_source = params[:basins_source]
+    basins_file = params[:basins_file]
+    box = region_extent(basins_source, basins_file, params[:basins])
     if box !== nothing
         pad = 10 * step * dx_full
         isub = isub[findfirst(i -> x_full[i] >= box.xmin - pad, isub):findlast(i -> x_full[i] <= box.xmax + pad, isub)]
@@ -125,8 +125,8 @@ function init_bedmachine(params)
     )
 
     # ── dh/dt ─────────────────────────────────────────────────────────
-    dhdt_source = get(params, :dhdt_source, SmithDhdt())
-    dhdt_file = get(params, :dhdt_file, default_path(dhdt_source))
+    dhdt_source = params[:dhdt_source]
+    dhdt_file = params[:dhdt_file]
     dhdt_data = load_data(dhdt_source, dhdt_file; time = get(params, :time, nothing))
 
     if dhdt_data !== nothing
@@ -194,8 +194,8 @@ Load accumulation, basin, and surface temperature data via dispatch on source ty
 """
 function load_additional_datasets(Gh, params)
     # ── Accumulation ──────────────────────────────────────────────────
-    acc_source = get(params, :accumulation_source, ArthernAccumulation())
-    acc_file = get(params, :accumulation_file, default_path(acc_source))
+    acc_source = params[:accumulation_source]
+    acc_file = params[:accumulation_file]
     acc_data = load_data(acc_source, acc_file; time = get(params, :time, nothing))
 
     if acc_data !== nothing
@@ -206,8 +206,8 @@ function load_additional_datasets(Gh, params)
     end
 
     # ── Drainage basins ───────────────────────────────────────────────
-    basins_source = get(params, :basins_source, ZwallyBasins())
-    basins_file = get(params, :basins_file, default_path(basins_source))
+    basins_source = params[:basins_source]
+    basins_file = params[:basins_file]
     basin_id = basins_on_grid(basins_source, basins_file, Gh)
 
     if basin_id !== nothing
@@ -218,8 +218,8 @@ function load_additional_datasets(Gh, params)
     end
 
     # ── Surface temperature (mean annual) ─────────────────────────────
-    geom_source = get(params, :surface_temp_source, ALBMAPv1())
-    geom_file = get(params, :surface_temp_file, default_path(geom_source))
+    geom_source = params[:surface_temp_source]
+    geom_file = params[:surface_temp_file]
 
     if geom_source isa NoData
         error("Surface temperature source is required and cannot be NoData.")
@@ -297,8 +297,8 @@ function load_velocity_data(Gu, Gv, Gh, params)
     sub_samp = get(params, :sub_samp, 8)
     step = sub_samp < 1.0 ? 1 : sub_samp
 
-    vel_source = get(params, :velocity_source, MEaSUREs())
-    vel_file = get(params, :velocity_file, default_path(vel_source))
+    vel_source = params[:velocity_source]
+    vel_file = params[:velocity_file]
 
     # Box around the u and v points, 10 grid cells wider on each side: the loaders read only
     # the velocity pixels in it, every step-th one.
@@ -356,8 +356,8 @@ Adding a new temperature source requires only those two methods —
 this orchestrator never needs to change.
 """
 function load_temperature_data(Gh, params)
-    temp_source = get(params, :temperature_source, FrankTemps())
-    temp_file = get(params, :temperature_file, default_path(FrankTemps()))
+    temp_source = params[:temperature_source]
+    temp_file = params[:temperature_file]
 
     if temp_source isa NoData
         error("Temperature source is required and cannot be NoData.")

@@ -46,7 +46,7 @@ function setup_wavi_data(params; output_path = "outputs", edge = 3, output_forma
     check_sources(params, ice_sheet)
 
     # Initialise grids using relevant datasets
-    bed_source = get(params, :bed_source, BedMachineV3())
+    bed_source = params[:bed_source]
     if bed_source isa NoData
         error("Bed topography source is required and cannot be NoData.")
     end
@@ -229,14 +229,14 @@ function setup_wavi_data(params; output_path = "outputs", edge = 3, output_forma
 
     # Which source made each time-dependent output variable (for its time metadata).
     # The SurfaceTempColumn placeholder takes its values from the surface temperature source.
-    temperature_source = get(params, :temperature_source, NoData())
+    temperature_source = params[:temperature_source]
     if temperature_source isa SurfaceTempColumn
-        temperature_source = get(params, :surface_temp_source, NoData())
+        temperature_source = params[:surface_temp_source]
     end
-    velocity_source = get(params, :velocity_source, NoData())
+    velocity_source = params[:velocity_source]
     variable_sources = Dict(
-        "accumulation_data" => get(params, :accumulation_source, NoData()),
-        "dhdt_data" => get(params, :dhdt_source, NoData()),
+        "accumulation_data" => params[:accumulation_source],
+        "dhdt_data" => params[:dhdt_source],
         "temperature" => temperature_source,
         "udata" => velocity_source,
         "vdata" => velocity_source,

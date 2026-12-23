@@ -2,7 +2,7 @@
 # Julia port of SelectDomainWAVI.m
 
 module DomainSelection
-using WAVIConstructor.DataSources: ZwallyBasins, basin_numbers
+using WAVIConstructor.DataSources: basin_numbers
 
 export select_domain_wavi
 
@@ -17,7 +17,7 @@ Julia port of MATLAB SelectDomainWAVI function.
 - `Gu`: U-grid structure for u-velocity
 - `Gv`: V-grid structure for v-velocity  
 - `Gc`: C-grid structure for corner points
-- `params`: NamedTuple with parameters including `:basins` (basin IDs, or region names such as `["CE"]`)
+- `params`: NamedTuple or Dict with parameters including `:basins_source` and `:basins` (basin IDs, or region names such as `["CE"]`)
 
 # Returns
 - Modified grid structures (Gh, Gu, Gv, Gc) with masks and indices added
@@ -29,8 +29,8 @@ Julia port of MATLAB SelectDomainWAVI function.
 - Creates halo masks for velocity exchange between basins
 """
 function select_domain_wavi(Gh, Gu, Gv, Gc, params)
-    basins_source = get(params, :basins_source, ZwallyBasins())
-    basins = basin_numbers(basins_source, get(params, :basins, 1:27))
+    basins_source = params[:basins_source]
+    basins = basin_numbers(basins_source, params[:basins])
 
     # Find masks for points to include as ice on each grid
     # These global masks are not restricted to basins of interest

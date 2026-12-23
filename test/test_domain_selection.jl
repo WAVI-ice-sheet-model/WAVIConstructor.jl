@@ -1,4 +1,5 @@
 using Test
+using WAVIConstructor: ZwallyBasins
 using WAVIConstructor.DomainSelection
 
 @testset "Domain Selection" begin
@@ -68,7 +69,7 @@ using WAVIConstructor.DomainSelection
     )
 
     # Test with single basin
-    params = (basins = [1],)
+    params = (basins = [1], basins_source = ZwallyBasins())
     Gh_test, Gu_test, Gv_test, Gc_test = select_domain_wavi(Gh, Gu, Gv, Gc, params)
 
     @test haskey(Gh_test, :globalMask)
