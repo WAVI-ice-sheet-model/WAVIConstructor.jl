@@ -7,7 +7,7 @@ using Interpolations
 
 using WAVIConstructor.InitBedMachine: init_bedmachine
 using WAVIConstructor.DomainSelection: select_domain_wavi
-using WAVIConstructor.ParamHelpers: ConstructorParams, to_dict
+using WAVIConstructor.ParamHelpers: ConstructorParams, to_dict, resolve_ice_sheet
 using WAVIConstructor.DataSources: epsg, BedMachineV3, NoData, SurfaceTempColumn
 using WAVIConstructor.OutputWriting: write_output
 
@@ -37,6 +37,9 @@ Julia port of MATLAB get_setup_data function.
 - Writes output files for Julia inversion in the requested format(s)
 """
 function setup_wavi_data(params; output_path = "outputs", edge = 3, output_format = nothing)
+    # The ice sheet the run is for (Antarctica, with a warning, if not given)
+    ice_sheet = resolve_ice_sheet(get(params, :ice_sheet, nothing))
+
     # Initialise grids using relevant datasets
     bed_source = get(params, :bed_source, BedMachineV3())
     if bed_source isa NoData

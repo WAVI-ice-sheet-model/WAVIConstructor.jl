@@ -31,6 +31,9 @@ Use `NoData()` for optional categories you want to skip.
 
 # Other fields
 
+## Ice sheet
+- `ice_sheet`: the ice sheet the run is for, `Greenland()` or `Antarctica()`. Not given (`nothing`): Antarctica, with a warning.
+
 ## Grid Parameters
 - `dx::Float64`: Grid spacing in metres
 - `basin_ids`: Basin IDs (range or array), or region names for sources that have them (e.g. `["CE"]`)
@@ -52,6 +55,9 @@ Use `NoData()` for optional categories you want to skip.
 - `sub_samp::Int`: Velocity subsampling factor
 """
 Base.@kwdef struct ConstructorParams
+    # ── Ice sheet ────────────────────────────────────────────────────
+    ice_sheet::Union{Nothing, IceSheet} = nothing
+
     # ── Data sources (SourceConfig per category) ─────────────────────
     bed::SourceConfig{<:Union{BedSource, NoData}} = SourceConfig(BedMachineV3())
     surface_temp::SourceConfig{<:Union{SurfaceTempSource, NoData}} = SourceConfig(ALBMAPv1())
@@ -119,6 +125,7 @@ function to_dict(params::ConstructorParams)
         :basins_file => params.basins.path,
 
         # Scalar / non-source fields
+        :ice_sheet => params.ice_sheet,
         :dx => params.dx,
         :basins => params.basin_ids,
         :time => params.time,
@@ -130,6 +137,18 @@ function to_dict(params::ConstructorParams)
         :min_thick => params.min_thick,
         :sub_samp => params.sub_samp,
     )
+end
+
+"""
+    resolve_ice_sheet(ice_sheet)
+
+The ice sheet a run is for: `ice_sheet` itself, or `Antarctica()` with a warning if it is
+`nothing` (not given).
+"""
+resolve_ice_sheet(ice_sheet::IceSheet) = ice_sheet
+function resolve_ice_sheet(::Nothing)
+    @warn "No ice_sheet given: using Antarctica(). Set ice_sheet = Antarctica() or Greenland(); it may become required."
+    return Antarctica()
 end
 
 # ── Auto-wrapping helper ─────────────────────────────────────────────
