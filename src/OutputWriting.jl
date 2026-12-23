@@ -5,6 +5,8 @@ module OutputWriting
 
 using NCDatasets
 using Dates
+using WAVIConstructor.DataSources: time_by, years_around
+using WAVIConstructor.DataLoading: annual_window
 
 export write_output, write_binary_files, write_netcdf_file
 
@@ -33,6 +35,11 @@ const _V_GRID_VARS = [
     ("vdata_mask", "Velocity data mask (y-component)", "1", nothing),
     ("v_iszero", "Velocity zero mask (y-component)", "1", nothing),
 ]
+
+const _PROJECTION_NAMES = Dict(
+    3031 => "Antarctic Polar Stereographic",
+    3413 => "NSIDC Sea Ice Polar Stereographic North",
+)
 
 # ── Helpers ───────────────────────────────────────────────────────────
 
@@ -85,6 +92,69 @@ function _collect_all_fields(Gh, Gu, Gv)
     return vcat(_collect_h_fields(Gh), _collect_u_fields(Gu), _collect_v_fields(Gv))
 end
 
+"""
+    _time_bounds(time)
+
+Start and end of the period `time` covers: one month (`Date`), or a timeframe
+(`(first, last)` months, both included). The end is the first day after the period,
+as CF bounds expect.
+"""
+function _time_bounds(time)
+    first_time, last_time = time isa Tuple ? time : (time, time)
+    return firstdayofmonth(first_time), firstdayofmonth(last_time) + Month(1)
+end
+
+"""
+    _time_label(time)
+
+Readable form of `time` for the `time_selection` attribute: `"2015-07"`, or
+`"2014-01 to 2016-12"` for a timeframe.
+"""
+function _time_label(time)
+    month_label(t) = Dates.format(t, "yyyy-mm")
+    return time isa Tuple ? "$(month_label(time[1])) to $(month_label(time[2]))" : month_label(time)
+end
+
+"""
+    _time_coverage(time, by; extra_years = 0)
+
+The months a source used for the chosen `time`: the chosen months for `by = :month`,
+widened to whole calendar years for `by = :year` (plus `extra_years` on each side, for
+steps that are windows), the months of `annual_window(time)` for `by = :annual`.
+Formatted like `_time_label`.
+"""
+function _time_coverage(time, by::Symbol; extra_years = 0)
+    first_time, last_time = time isa Tuple ? time : (time, time)
+    if by == :year
+        first_time, last_time = Date(year(first_time) - extra_years, 1), Date(year(last_time) + extra_years, 12)
+    elseif by == :annual
+        (first_time, last_time), _ = annual_window(time)
+    elseif by != :month
+        error("time_by must be :month, :year or :annual, got :$(by)")
+    end
+    return first_time == last_time ? _time_label(first_time) : _time_label((first_time, last_time))
+end
+
+"""
+    _add_time_attributes!(var, name, time, variable_sources)
+
+If output variable `name` comes from a time-dependent source, link it to the scalar `time`
+coordinate and record how that source used the chosen time. Static variables and output
+without `time` are left unchanged.
+"""
+function _add_time_attributes!(var, name, time, variable_sources)
+    time === nothing && return
+    source = get(variable_sources, name, nothing)
+    source === nothing && return
+    by = time_by(source)
+    by === nothing && return
+    var.attrib["coordinates"] = "time"
+    var.attrib["cell_methods"] = "time: mean"
+    var.attrib["time_coverage"] = _time_coverage(time, by; extra_years = years_around(source))
+    var.attrib["source"] = string(nameof(typeof(source)))
+    return
+end
+
 # ── Binary writing ────────────────────────────────────────────────────
 
 """
@@ -127,7 +197,8 @@ end
 
 """
     write_netcdf_file(Gh, Gu, Gv, output_path;
-                      filename = "wavi_input.nc")
+                      filename = "wavi_input.nc", overwrite = false,
+                      epsg = 3031, time = nothing, variable_sources = Dict())
 
 Write all clipped data to a single CF-compliant NetCDF-4 file with full
 metadata (units, long names, coordinate variables, global attributes).
@@ -137,19 +208,32 @@ metadata (units, long names, coordinate variables, global attributes).
 - `output_path`: Directory in which the file will be created.
 - `filename`: Name of the NetCDF file (default `"wavi_input.nc"`).
 - `overwrite`: If `true`, overwrite an existing file (default `false`).
+- `epsg`: EPSG code of the grid's projection, written to the `projection` attribute
+  (default `3031`). Must be a key of `_PROJECTION_NAMES`.
+- `time`: The chosen time, as in `ConstructorParams` (a `Date` for one month, or a
+  `(first, last)` tuple of months), or `nothing` for no time information (default).
+- `variable_sources`: Which source made each output variable, by name
+  (e.g. `"accumulation_data" => CISSEMBEL()`). Default: none.
 
 # Metadata included
 - **Global attributes**: Conventions, title, source software, creation date,
-  grid spacing, domain origin, basin IDs used.
-- **Coordinate variables**: `x`, `y` (from the clipped H-grid), and `sigma`
-  (if temperature data is present).
+  grid spacing, domain origin, basin IDs used, projection, and `time_selection`
+  (if `time` is given).
+- **Coordinate variables**: `x`, `y` (from the clipped H-grid), `sigma`
+  (if temperature data is present), and a scalar `time` at the middle of the
+  chosen period with `time_bnds` (if `time` is given).
 - **Per-variable attributes**: `long_name`, `units`, `standard_name` (where
-  applicable), and `_FillValue = -9999.0`.
+  applicable), and `_FillValue = -9999.0`. Variables from a time-dependent source
+  (if `time` is given) also get `coordinates = "time"`, `cell_methods = "time: mean"`,
+  `time_coverage` (the months that source used) and `source` (the source's name).
 """
 function write_netcdf_file(
         Gh, Gu, Gv, output_path;
         filename::String = "wavi_input.nc",
-        overwrite::Bool = false
+        overwrite::Bool = false,
+        epsg::Integer = 3031,
+        time::Union{Nothing, Date, Tuple{Date, Date}} = nothing,
+        variable_sources::AbstractDict = Dict{String, Any}()
     )
     mkpath(output_path)
     filepath = joinpath(output_path, filename)
@@ -196,7 +280,10 @@ function write_netcdf_file(
             basin_str = join(Int.(basin_ids_present), ", ")
             ds.attrib["basin_ids"] = basin_str
         end
-        ds.attrib["projection"] = "Antarctic Polar Stereographic (EPSG:3031)"
+        ds.attrib["projection"] = "$(_PROJECTION_NAMES[epsg]) (EPSG:$(epsg))"
+        if time !== nothing
+            ds.attrib["time_selection"] = _time_label(time)
+        end
         ds.attrib["fill_value_convention"] = "-9999.0 used for masked / missing values"
 
         # — H-grid dimensions & coordinate variables —
@@ -254,6 +341,20 @@ function write_netcdf_file(
             svar[:] = Gh.levels.sigma_full
         end
 
+        # — Time (scalar coordinate at the middle of the chosen period) —
+        if time !== nothing
+            start, stop = _time_bounds(time)
+            time_units = ["units" => "days since 1970-01-01", "calendar" => "standard"]
+            defDim(ds, "nv", 2)
+            tvar = defVar(
+                ds, "time", Float64, ();
+                attrib = [time_units; "standard_name" => "time"; "bounds" => "time_bnds"]
+            )
+            tvar[] = start + Day(Dates.value(stop - start) ÷ 2)
+            bvar = defVar(ds, "time_bnds", Float64, ("nv",); attrib = time_units)
+            bvar[:] = [start, stop]
+        end
+
         fill_val = -9999.0
 
         # — H-grid variables (x, y) —
@@ -265,6 +366,7 @@ function write_netcdf_file(
             if std_name !== nothing
                 v.attrib["standard_name"] = std_name
             end
+            _add_time_attributes!(v, name, time, variable_sources)
             v[:, :] = Float64.(data)
         end
 
@@ -277,6 +379,7 @@ function write_netcdf_file(
             if std_name !== nothing
                 v.attrib["standard_name"] = std_name
             end
+            _add_time_attributes!(v, name, time, variable_sources)
             v[:, :] = Float64.(data)
         end
 
@@ -289,6 +392,7 @@ function write_netcdf_file(
             if std_name !== nothing
                 v.attrib["standard_name"] = std_name
             end
+            _add_time_attributes!(v, name, time, variable_sources)
             v[:, :] = Float64.(data)
         end
 
@@ -301,6 +405,7 @@ function write_netcdf_file(
             tvar.attrib["long_name"] = "Ice temperature"
             tvar.attrib["units"] = "K"
             tvar.attrib["standard_name"] = "land_ice_temperature"
+            _add_time_attributes!(tvar, "temperature", time, variable_sources)
             tvar[:, :, :] = Float64.(Gh.levels.temperature_clip)
         end
 
@@ -315,7 +420,8 @@ end
 # ── Unified dispatcher ────────────────────────────────────────────────
 
 """
-    write_output(Gh, Gu, Gv, output_path; format=:bin, nc_filename="wavi_input.nc")
+    write_output(Gh, Gu, Gv, output_path; format=:bin, nc_filename="wavi_input.nc",
+                epsg=3031, time=nothing, variable_sources=Dict())
 
 Write WAVI model input data in the requested format.
 
@@ -325,12 +431,21 @@ Write WAVI model input data in the requested format.
   - `:netcdf` — single CF-compliant NetCDF-4 file.
   - `:both`   — write both formats side by side.
 - `nc_filename`: Name of the NetCDF file (default `"wavi_input.nc"`).
-
+- `epsg`: EPSG code of the grid's projection, passed to the NetCDF writer
+  (default `3031`). Not used for binary output, which has no metadata.
+- `time`: The chosen time, passed to the NetCDF writer (default `nothing`).
+  Not used for binary output.
+- `variable_sources`: Which source made each output variable, by name
+  (e.g. `"accumulation_data" => CISSEMBEL()`), passed to the NetCDF writer.
+  Not used for binary output.
 """
 function write_output(
         Gh, Gu, Gv, output_path;
         format::Symbol = :bin,
         nc_filename::String = "wavi_input.nc",
+        epsg::Integer = 3031,
+        time::Union{Nothing, Date, Tuple{Date, Date}} = nothing,
+        variable_sources::AbstractDict = Dict{String, Any}(),
     )
     if format ∉ (:bin, :netcdf, :both)
         error("Unknown output format :$format — expected :bin, :netcdf, or :both")
@@ -344,7 +459,10 @@ function write_output(
         write_netcdf_file(
             Gh, Gu, Gv, output_path;
             filename = nc_filename,
-            overwrite = true
+            overwrite = true,
+            epsg = epsg,
+            time = time,
+            variable_sources = variable_sources
         )
     end
 end

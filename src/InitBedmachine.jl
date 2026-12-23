@@ -1,4 +1,4 @@
-# WAVIConstructor.jl - BedMachine v3 data initialization
+# WAVIConstructor.jl - BedMachine data initialization
 # Julia port of initBedmachineV3.m
 
 module InitBedMachine
@@ -9,12 +9,12 @@ using Interpolations
 using WAVI
 
 using WAVIConstructor.DataSources
-using WAVIConstructor.DataLoading: load_data, interpolate_to_grid, interpolate_regular_grid_nearest, interpolate_temperature
+using WAVIConstructor.DataLoading: load_data, interpolate_to_grid, interpolate_regular_grid_nearest, interpolate_temperature, basins_on_grid, dhdt_on_grid, region_extent
 
 """
     init_bedmachine(params)
 
-Initialise computational grids and load all geophysical data using BedMachine v3.
+Initialise computational grids and load all geophysical data using BedMachine.
 Julia port of the MATLAB initBedmachineV3 function.
 
 # Arguments
@@ -24,10 +24,50 @@ Julia port of the MATLAB initBedmachineV3 function.
 Tuple of grid structures (Gh, Gu, Gv, Gc) with loaded data
 """
 function init_bedmachine(params)
-    bed_source = get(params, :bed_source, BedMachineV3())
-    bed_file = get(params, :bed_file, default_path(BedMachineV3()))
+    bed_source = params[:bed_source]
+    bed_file = params[:bed_file]
 
-    bm = load_data(bed_source, bed_file)
+    # Coordinates of the full BedMachine grid. BedMachine stores y in descending order;
+    # the grid uses ascending y (MATLAB's fliplr), so y is flipped here and the data below.
+    x_full, y_file = NCDataset(bed_file) do ds
+        ds["x"][:], ds["y"][:]
+    end
+    y_full = reverse(y_file)
+    dx_full = x_full[2] - x_full[1]
+    dy_full = y_full[2] - y_full[1]
+    nx_full = length(x_full)
+    ny_full = length(y_full)
+
+    # Grid spacing: keep every `step`-th BedMachine point, with `step` chosen
+    # so that step * dx_full is as close as possible to the requested dx.
+    if dx_full != dy_full
+        error("BedMachine grid is not square (dx = $dx_full m, dy = $dy_full m); only square cells are supported.")
+    end
+
+    dx = get(params, :dx, 10000.0)
+    step = max(1, round(Int, dx / dx_full))
+    if step * dx_full != dx
+        @warn "Requested dx = $dx m is not a multiple of the BedMachine spacing ($dx_full m); using $(step * dx_full) m."
+    end
+
+    isub = 1:step:nx_full
+    jsub = 1:step:ny_full
+
+    # Keep only the grid points in the box around the chosen basins, padded by 10 cells
+    # (the clipping later keeps 3 around the ice). Cutting the subsampled points keeps the
+    # cell centres those of the full grid. No box (e.g. Zwally basins): the whole grid.
+    basins_source = params[:basins_source]
+    basins_file = params[:basins_file]
+    box = region_extent(basins_source, basins_file, params[:basins])
+    if box !== nothing
+        pad = 10 * step * dx_full
+        isub = isub[findfirst(i -> x_full[i] >= box.xmin - pad, isub):findlast(i -> x_full[i] <= box.xmax + pad, isub)]
+        jsub = jsub[findfirst(j -> y_full[j] >= box.ymin - pad, jsub):findlast(j -> y_full[j] <= box.ymax + pad, jsub)]
+        @info "Grid cut to the chosen basins: x $(x_full[first(isub)]) to $(x_full[last(isub)]), y $(y_full[first(jsub)]) to $(y_full[last(jsub)]) ($(length(isub)) × $(length(jsub)) cells)"
+    end
+
+    # Read only these grid points. In the file, ascending-y index j is column ny_full + 1 - j.
+    bm = load_data(bed_source, bed_file; rows = isub, cols = reverse(ny_full + 1 .- jsub))
     bed = bm.bed
     x = bm.x
     y = bm.y
@@ -37,7 +77,7 @@ function init_bedmachine(params)
     s = bm.surface
 
     # Flip arrays to match MATLAB's fliplr (reverse along dimension 2 = columns/y-axis).
-    # BedMachine v3 stores y in descending order; flip y too so the coordinate
+    # BedMachine stores y in descending order; flip y too so the coordinate
     # vector stays consistent with the flipped data arrays (ascending y).
     bed = reverse(bed, dims = 2)
     geoid = reverse(geoid, dims = 2)
@@ -46,47 +86,9 @@ function init_bedmachine(params)
     h = reverse(h, dims = 2)
     y = reverse(y)
 
-    # Create rock mask (mask=1 in BedMachine v3 indicates rock
+    # Create rock mask (mask=1 in BedMachine indicates rock)
     rockmask = zeros(size(mask))
     rockmask[mask .== 1] .= 1
-
-    # Grid parameters derived from loaded BedMachine data
-    dx_full = x[2] - x[1]
-    dy_full = y[2] - y[1]
-    nx_full = length(x)
-    ny_full = length(y)
-    x0_full = x[1] - 0.5 * dx_full
-    y0_full = y[1] - 0.5 * dy_full
-
-    x_full = x
-    y_full = y
-
-    i_pole = floor(Int, -x0_full / dx_full + 0.5)
-    j_pole = floor(Int, -y0_full / dy_full + 0.5)
-
-
-    # Subsampling
-    sub_samp = get(params, :sub_samp, 8)
-    sub_samp_index_x = get(params, :sub_samp_index_x, 0)
-    sub_samp_index_y = get(params, :sub_samp_index_y, 0)
-
-    # Domain size parameters (these may need adjustment for ALBMAP)
-    domain_half_width = 2819  # Half-width in grid points
-    domain_half_height = 2419  # Half-height in grid points
-
-    isub = i_pole .+ 2 * sub_samp .* (-floor(Int, (domain_half_width * 2) / (2 * sub_samp)):floor(Int, (domain_half_width * 2) / (2 * sub_samp)))
-    jsub = j_pole .+ 2 * sub_samp .* (-floor(Int, (domain_half_height * 2) / (2 * sub_samp)):floor(Int, (domain_half_height * 2) / (2 * sub_samp)))
-
-    # Subsample all arrays
-    bed = bed[isub, jsub]
-    h = h[isub, jsub]
-    s = s[isub, jsub]
-    rockmask = rockmask[isub, jsub]
-    geoid = geoid[isub, jsub]
-    mask = mask[isub, jsub]
-
-    x = x_full[isub]
-    y = y_full[jsub]
 
     # Create H-grid structure
     Gh = create_h_grid(x, y, bed, h, s, geoid, rockmask, mask, params)
@@ -122,36 +124,13 @@ function init_bedmachine(params)
         )
     )
 
-    # Load dhdt data via dispatch
-    dhdt_source = get(params, :dhdt_source, SmithDhdt())
-    dhdt_file = get(params, :dhdt_file, default_path(SmithDhdt()))
-    smith_data = load_data(dhdt_source, dhdt_file)
+    # ── dh/dt ─────────────────────────────────────────────────────────
+    dhdt_source = params[:dhdt_source]
+    dhdt_file = params[:dhdt_file]
+    dhdt_data = load_data(dhdt_source, dhdt_file; time = get(params, :time, nothing))
 
-    if smith_data !== nothing
-        # Interpolate grounded data
-        fdhdt_grnd = .!isnan.(smith_data.grnd_dhdt)
-        dhdt_grnd = interpolate_to_grid(
-            smith_data.grnd_xx[fdhdt_grnd][:],
-            smith_data.grnd_yy[fdhdt_grnd][:],
-            smith_data.grnd_dhdt[fdhdt_grnd][:],
-            Gh.xx, Gh.yy
-        )
-
-        # Interpolate floating data
-        fdhdt_flt = .!isnan.(smith_data.flt_dhdt)
-        dhdt_flt = interpolate_to_grid(
-            smith_data.flt_xx[fdhdt_flt][:],
-            smith_data.flt_yy[fdhdt_flt][:],
-            smith_data.flt_dhdt[fdhdt_flt][:],
-            Gh.xx, Gh.yy
-        )
-
-        # Combine based on surfType: floating (2) uses flt, grounded (1 or 4) uses grnd
-        dhdt = zeros(size(Gh.surfType))
-        dhdt[Gh.surfType .== 2] .= dhdt_flt[Gh.surfType .== 2]
-        dhdt[(Gh.surfType .== 1) .| (Gh.surfType .== 4)] .= dhdt_grnd[(Gh.surfType .== 1) .| (Gh.surfType .== 4)]
-
-        Gh = merge(Gh, (dhdt = dhdt,))
+    if dhdt_data !== nothing
+        Gh = merge(Gh, (dhdt = dhdt_on_grid(dhdt_source, dhdt_data, Gh),))
     else
         # NoData or files not found — use zeros
         Gh = merge(Gh, (dhdt = zeros(size(Gh.surfType)),))
@@ -215,9 +194,9 @@ Load accumulation, basin, and surface temperature data via dispatch on source ty
 """
 function load_additional_datasets(Gh, params)
     # ── Accumulation ──────────────────────────────────────────────────
-    acc_source = get(params, :accumulation_source, ArthernAccumulation())
-    acc_file = get(params, :accumulation_file, default_path(ArthernAccumulation()))
-    acc_data = load_data(acc_source, acc_file)
+    acc_source = params[:accumulation_source]
+    acc_file = params[:accumulation_file]
+    acc_data = load_data(acc_source, acc_file; time = get(params, :time, nothing))
 
     if acc_data !== nothing
         Gh = merge(Gh, (a_Arthern = interpolate_to_grid(acc_data.x, acc_data.y, acc_data.acc, Gh.xx, Gh.yy),))
@@ -227,26 +206,26 @@ function load_additional_datasets(Gh, params)
     end
 
     # ── Drainage basins ───────────────────────────────────────────────
-    basins_source = get(params, :basins_source, ZwallyBasins())
-    basins_file = get(params, :basins_file, default_path(ZwallyBasins()))
-    basins_data = load_data(basins_source, basins_file)
+    basins_source = params[:basins_source]
+    basins_file = params[:basins_file]
+    basin_id = basins_on_grid(basins_source, basins_file, Gh)
 
-    if basins_data !== nothing
-        Gh = merge(Gh, (basin_id = interpolate_to_grid(basins_data.xx, basins_data.yy, basins_data.basins, Gh.xx, Gh.yy),))
+    if basin_id !== nothing
+        Gh = merge(Gh, (basin_id = basin_id,))
     else
         @warn "Basin data skipped (source: $(typeof(basins_source))). Using zeros."
         Gh = merge(Gh, (basin_id = zeros(size(Gh.xx)),))
     end
 
-    # ── Surface temperature / mean-annual temperature (ALBMAP) ────────
-    geom_source = get(params, :surface_temp_source, ALBMAPv1())
-    geom_file = get(params, :surface_temp_file, default_path(ALBMAPv1()))
+    # ── Surface temperature (mean annual) ─────────────────────────────
+    geom_source = params[:surface_temp_source]
+    geom_file = params[:surface_temp_file]
 
     if geom_source isa NoData
-        error("Surface temperature source (e.g. ALBMAP) is required and cannot be NoData.")
+        error("Surface temperature source is required and cannot be NoData.")
     end
 
-    geom_data = load_data(geom_source, geom_file)
+    geom_data = load_data(geom_source, geom_file; time = get(params, :time, nothing))
     Gh = merge(Gh, (Tma = interpolate_to_grid(geom_data.xx[:], geom_data.yy[:], geom_data.Tma[:], Gh.xx, Gh.yy),))
 
     return Gh
@@ -316,26 +295,27 @@ Load ice velocity data via dispatch on the velocity source type.
 """
 function load_velocity_data(Gu, Gv, Gh, params)
     sub_samp = get(params, :sub_samp, 8)
+    step = sub_samp < 1.0 ? 1 : sub_samp
 
-    vel_source = get(params, :velocity_source, MEaSUREs())
-    vel_file = get(params, :velocity_file, default_path(MEaSUREs()))
-    vel_data = load_data(vel_source, vel_file)
+    vel_source = params[:velocity_source]
+    vel_file = params[:velocity_file]
+
+    # Box around the u and v points, 10 grid cells wider on each side: the loaders read only
+    # the velocity pixels in it, every step-th one.
+    pad = 10 * Gh.dx
+    box = (
+        xmin = min(minimum(Gu.xx), minimum(Gv.xx)) - pad,
+        xmax = max(maximum(Gu.xx), maximum(Gv.xx)) + pad,
+        ymin = min(minimum(Gu.yy), minimum(Gv.yy)) - pad,
+        ymax = max(maximum(Gu.yy), maximum(Gv.yy)) + pad,
+    )
+    vel_data = load_data(vel_source, vel_file; time = get(params, :time, nothing), box = box, step = step)
 
     if vel_data !== nothing
-        vx = vel_data.vx
-        vy = vel_data.vy
-
-        # Subsampled 1-D coordinate axes and 2-D value arrays
-        step = sub_samp < 1.0 ? 1 : sub_samp
-        xs = vel_data.x[1:step:end]
-        ys = vel_data.y[1:step:end]
-        vx_sub = vx[1:step:end, 1:step:end]
-        vy_sub = vy[1:step:end, 1:step:end]
-
         # Use regular-grid nearest-neighbour with MATLAB-style round-half-up
         # tie-breaking (floor(f+0.5)) to replicate TriScatteredInterp behaviour.
-        u_data = interpolate_regular_grid_nearest(xs, ys, vx_sub, Gu.xx, Gu.yy)
-        v_data = interpolate_regular_grid_nearest(xs, ys, vy_sub, Gv.xx, Gv.yy)
+        u_data = interpolate_regular_grid_nearest(vel_data.x, vel_data.y, vel_data.vx, Gu.xx, Gu.yy)
+        v_data = interpolate_regular_grid_nearest(vel_data.x, vel_data.y, vel_data.vy, Gv.xx, Gv.yy)
         # Points outside the MEaSUREs bounding box get NaN.  Leave them as NaN
         # here so that replace_nans_in_clipped_velocity can write -9999 for
         # those cells, matching MATLAB's output.  The mask excludes both NaN
@@ -376,8 +356,8 @@ Adding a new temperature source requires only those two methods —
 this orchestrator never needs to change.
 """
 function load_temperature_data(Gh, params)
-    temp_source = get(params, :temperature_source, FrankTemps())
-    temp_file = get(params, :temperature_file, default_path(FrankTemps()))
+    temp_source = params[:temperature_source]
+    temp_file = params[:temperature_file]
 
     if temp_source isa NoData
         error("Temperature source is required and cannot be NoData.")

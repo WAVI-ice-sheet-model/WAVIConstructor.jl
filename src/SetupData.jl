@@ -7,8 +7,8 @@ using Interpolations
 
 using WAVIConstructor.InitBedMachine: init_bedmachine
 using WAVIConstructor.DomainSelection: select_domain_wavi
-using WAVIConstructor.ParamHelpers: ConstructorParams, to_dict
-using WAVIConstructor.DataSources: BedMachineV3, NoData
+using WAVIConstructor.ParamHelpers: ConstructorParams, to_dict, resolve_ice_sheet, check_sources, fill_defaults
+using WAVIConstructor.DataSources: epsg, BedMachineV3, NoData, SurfaceTempColumn
 using WAVIConstructor.OutputWriting: write_output
 
 export setup_wavi_data
@@ -29,6 +29,8 @@ Julia port of MATLAB get_setup_data function.
 - Modified grid structures (Gh, Gu, Gv, Gc) with clipped data
 
 # Notes
+- Inputs not given in `params` come from the ice sheet's defaults
+- Errors if a data source is for another ice sheet than `ice_sheet`
 - Calls init_bedmachine to initialize grids
 - Calls select_domain_wavi to select domain
 - Clips domain to remove unused basins
@@ -37,17 +39,14 @@ Julia port of MATLAB get_setup_data function.
 - Writes output files for Julia inversion in the requested format(s)
 """
 function setup_wavi_data(params; output_path = "outputs", edge = 3, output_format = nothing)
-    # Validate subsampling parameters
-    sub_samp = get(params, :sub_samp, 8)
-    sub_samp_index_x = get(params, :sub_samp_index_x, 0)
-    sub_samp_index_y = get(params, :sub_samp_index_y, 0)
-
-    if sub_samp_index_x >= 2 * sub_samp
-        error("The subsamp index has to be less than twice the subSamp: exiting")
-    end
+    # The ice sheet the run is for (Antarctica, with a warning, if not given);
+    # inputs not given come from its defaults, and every data source must be for it
+    ice_sheet = resolve_ice_sheet(get(params, :ice_sheet, nothing))
+    params = fill_defaults(params, ice_sheet)
+    check_sources(params, ice_sheet)
 
     # Initialise grids using relevant datasets
-    bed_source = get(params, :bed_source, BedMachineV3())
+    bed_source = params[:bed_source]
     if bed_source isa NoData
         error("Bed topography source is required and cannot be NoData.")
     end
@@ -228,8 +227,28 @@ function setup_wavi_data(params; output_path = "outputs", edge = 3, output_forma
         :netcdf
     end
 
+    # Which source made each time-dependent output variable (for its time metadata).
+    # The SurfaceTempColumn placeholder takes its values from the surface temperature source.
+    temperature_source = params[:temperature_source]
+    if temperature_source isa SurfaceTempColumn
+        temperature_source = params[:surface_temp_source]
+    end
+    velocity_source = params[:velocity_source]
+    variable_sources = Dict(
+        "accumulation_data" => params[:accumulation_source],
+        "dhdt_data" => params[:dhdt_source],
+        "temperature" => temperature_source,
+        "udata" => velocity_source,
+        "vdata" => velocity_source,
+    )
+
     # Write output files in the requested format(s)
-    write_output(Gh, Gu, Gv, output_path; format = fmt)
+    write_output(
+        Gh, Gu, Gv, output_path; format = fmt,
+        epsg = epsg(get(params, :bed_source, BedMachineV3())),
+        time = get(params, :time, nothing),
+        variable_sources = variable_sources
+    )
 
     return Gh, Gu, Gv, Gc
 end

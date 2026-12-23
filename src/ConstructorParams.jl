@@ -4,6 +4,7 @@
 module ParamHelpers
 
 using WAVIConstructor.DataSources
+using Dates: Date
 
 export ConstructorParams, default_constructor_params, minimal_constructor_params, to_dict
 
@@ -18,21 +19,27 @@ Use `NoData()` for optional categories you want to skip.
 
 # Data-source fields
 
-| Field          | Category              | Required? | Default source          |
-|:---------------|:----------------------|:----------|:------------------------|
-| `bed`          | Bed topography        | yes       | `BedMachineV3()`        |
-| `surface_temp` | Surface temperature   | yes       | `ALBMAPv1()`            |
-| `temperature`  | 3-D temperature       | yes       | `FrankTemps()`          |
-| `velocity`     | Ice velocity          | no        | `MEaSUREs()`            |
-| `accumulation` | Snow accumulation     | no        | `ArthernAccumulation()` |
-| `dhdt`         | Elevation change rate | no        | `SmithDhdt()`           |
-| `basins`       | Drainage basins       | no        | `ZwallyBasins()`        |
+| Field          | Category              | Required? | Default: `Antarctica()` | Default: `Greenland()`  |
+|:---------------|:----------------------|:----------|:------------------------|:------------------------|
+| `bed`          | Bed topography        | yes       | `BedMachineV3()`        | `BedMachineGreenland()` |
+| `surface_temp` | Surface temperature   | yes       | `ALBMAPv1()`            | `CARRA2SkinTemp()`      |
+| `temperature`  | 3-D temperature       | yes       | `FrankTemps()`          | `SurfaceTempColumn()`   |
+| `velocity`     | Ice velocity          | no        | `MEaSUREs()`            | `ITSLIVE()`             |
+| `accumulation` | Snow accumulation     | no        | `ArthernAccumulation()` | `CISSEMBEL()`           |
+| `dhdt`         | Elevation change rate | no        | `SmithDhdt()`           | `ESACCIDhdt()`          |
+| `basins`       | Drainage basins       | no        | `ZwallyBasins()`        | `MouginotBasins()`      |
 
 # Other fields
 
+## Ice sheet
+- `ice_sheet`: the ice sheet the run is for, `Greenland()` or `Antarctica()`. It sets the default sources (table above). Not given: Antarctica, with a warning.
+
 ## Grid Parameters
 - `dx::Float64`: Grid spacing in metres
-- `basin_ids`: Basin IDs to include (can be range or array)
+- `basin_ids`: Basin IDs (range or array), or region names for sources that have them (e.g. `["CE"]`). Not given: the whole ice sheet (`1:27` for Antarctica, all Mouginot regions for Greenland).
+
+## Time
+- `time`: month to take from datasets with a time dimension: `Date(2015, 7)` for one month, or `(Date(2000, 1), Date(2009, 12))` for a timeframe (first and last month included). `nothing` (default) only works for datasets without a time dimension or with a single time step.
 
 ## Output Parameters
 - `output_path::String`: Output directory for data files
@@ -48,18 +55,25 @@ Use `NoData()` for optional categories you want to skip.
 - `sub_samp::Int`: Velocity subsampling factor
 """
 Base.@kwdef struct ConstructorParams
+    # ── Ice sheet ────────────────────────────────────────────────────
+    ice_sheet::IceSheet = resolve_ice_sheet(nothing)  # not given: Antarctica, with a warning
+
     # ── Data sources (SourceConfig per category) ─────────────────────
-    bed::SourceConfig{<:Union{BedSource, NoData}} = SourceConfig(BedMachineV3())
-    surface_temp::SourceConfig{<:Union{SurfaceTempSource, NoData}} = SourceConfig(ALBMAPv1())
-    temperature::SourceConfig{<:Union{TemperatureSource, NoData}} = SourceConfig(FrankTemps())
-    velocity::SourceConfig{<:Union{VelocitySource, NoData}} = SourceConfig(MEaSUREs())
-    accumulation::SourceConfig{<:Union{AccumulationSource, NoData}} = SourceConfig(ArthernAccumulation())
-    dhdt::SourceConfig{<:Union{DhDtSource, NoData}} = SourceConfig(SmithDhdt())
-    basins::SourceConfig{<:Union{BasinSource, NoData}} = SourceConfig(ZwallyBasins())
+    # Not given: the ice sheet's source from default_sources
+    bed::SourceConfig{<:Union{BedSource, NoData}} = SourceConfig(default_sources(ice_sheet).bed)
+    surface_temp::SourceConfig{<:Union{SurfaceTempSource, NoData}} = SourceConfig(default_sources(ice_sheet).surface_temp)
+    temperature::SourceConfig{<:Union{TemperatureSource, NoData}} = SourceConfig(default_sources(ice_sheet).temperature)
+    velocity::SourceConfig{<:Union{VelocitySource, NoData}} = SourceConfig(default_sources(ice_sheet).velocity)
+    accumulation::SourceConfig{<:Union{AccumulationSource, NoData}} = SourceConfig(default_sources(ice_sheet).accumulation)
+    dhdt::SourceConfig{<:Union{DhDtSource, NoData}} = SourceConfig(default_sources(ice_sheet).dhdt)
+    basins::SourceConfig{<:Union{BasinSource, NoData}} = SourceConfig(default_sources(ice_sheet).basins)
 
     # ── Grid parameters ──────────────────────────────────────────────
     dx::Float64 = 10000.0
-    basin_ids::Union{UnitRange{Int}, Vector{Int}, AbstractVector{Int}} = 1:27
+    basin_ids::Union{AbstractVector{<:Integer}, AbstractVector{<:AbstractString}} = default_basin_ids(ice_sheet)  # not given: the whole ice sheet
+
+    # ── Time ─────────────────────────────────────────────────────────
+    time::Union{Nothing, Date, Tuple{Date, Date}} = nothing
 
     # ── Output parameters ────────────────────────────────────────────
     output_path::String = "wavi_input"
@@ -112,8 +126,10 @@ function to_dict(params::ConstructorParams)
         :basins_file => params.basins.path,
 
         # Scalar / non-source fields
+        :ice_sheet => params.ice_sheet,
         :dx => params.dx,
         :basins => params.basin_ids,
+        :time => params.time,
         :output_path => params.output_path,
         :output_format => params.output_format,
         :clip_edge_padding => params.clip_edge_padding,
@@ -122,6 +138,94 @@ function to_dict(params::ConstructorParams)
         :min_thick => params.min_thick,
         :sub_samp => params.sub_samp,
     )
+end
+
+"""
+    resolve_ice_sheet(ice_sheet)
+
+The ice sheet a run is for: `ice_sheet` itself, or `Antarctica()` with a warning if it is
+`nothing` (not given).
+"""
+resolve_ice_sheet(ice_sheet::IceSheet) = ice_sheet
+function resolve_ice_sheet(::Nothing)
+    @warn "No ice_sheet given: using Antarctica(). Set ice_sheet = Antarctica() or Greenland(); it may become required."
+    return Antarctica()
+end
+
+"""
+    default_sources(ice_sheet)
+
+The source each data-source field of `ConstructorParams` gets when it is not given, as a
+`NamedTuple` with one entry per field.
+"""
+default_sources(::Antarctica) = (
+    bed = BedMachineV3(),
+    surface_temp = ALBMAPv1(),
+    temperature = FrankTemps(),
+    velocity = MEaSUREs(),
+    accumulation = ArthernAccumulation(),
+    dhdt = SmithDhdt(),
+    basins = ZwallyBasins(),
+)
+default_sources(::Greenland) = (
+    bed = BedMachineGreenland(),
+    surface_temp = CARRA2SkinTemp(),
+    temperature = SurfaceTempColumn(),
+    velocity = ITSLIVE(),
+    accumulation = CISSEMBEL(),
+    dhdt = ESACCIDhdt(),
+    basins = MouginotBasins(),
+)
+
+"""
+    default_basin_ids(ice_sheet)
+
+The basins `ConstructorParams` uses when `basin_ids` is not given: the whole ice sheet.
+"""
+default_basin_ids(::Antarctica) = 1:27
+default_basin_ids(::Greenland) = region_names(MouginotBasins())
+
+"""
+    check_sources(params, run_ice_sheet)
+
+Error if a data source in `params` is for another ice sheet than `run_ice_sheet`, listing
+every source that does not fit. Sources without a file (`ice_sheet(source)` is `nothing`)
+fit either.
+"""
+function check_sources(params, run_ice_sheet::IceSheet)
+    wrong = String[]
+    for field in _SOURCE_FIELDS
+        key = Symbol(field, :_source)
+        haskey(params, key) || continue
+        source = params[key]
+        source_ice_sheet = ice_sheet(source)
+        if source_ice_sheet !== nothing && source_ice_sheet != run_ice_sheet
+            push!(wrong, "$(key) $(source) is for $(source_ice_sheet)")
+        end
+    end
+    isempty(wrong) || error("Data sources do not fit ice_sheet = $(run_ice_sheet):\n  " * join(wrong, "\n  "))
+    return nothing
+end
+
+"""
+    fill_defaults(params, run_ice_sheet)
+
+A copy of `params` as a `Dict`, with every data source, file and `basins` it does not give
+taken from `run_ice_sheet`'s defaults (`default_sources`, `default_path` of the source,
+`default_basin_ids`), and `ice_sheet` set to `run_ice_sheet`.
+"""
+function fill_defaults(params, run_ice_sheet::IceSheet)
+    filled = Dict{Symbol, Any}(pairs(params))
+    filled[:ice_sheet] = run_ice_sheet
+    sources = default_sources(run_ice_sheet)
+    for field in _SOURCE_FIELDS
+        source_key = Symbol(field, :_source)
+        file_key = Symbol(field, :_file)
+        haskey(filled, source_key) || (filled[source_key] = sources[field])
+        haskey(filled, file_key) || (filled[file_key] = default_path(filled[source_key]))
+    end
+    haskey(filled, :basins) || (filled[:basins] = default_basin_ids(run_ice_sheet))
+    return filled
 end
 
 # ── Auto-wrapping helper ─────────────────────────────────────────────
@@ -164,6 +268,7 @@ Data-source fields accept any of the following shorthands:
 # Example
 ```julia
 params = default_constructor_params(
+    ice_sheet   = Antarctica(),
     temperature = BISICLESTemps(),          # bare singleton — default path
     velocity    = (MEaSUREs(), "my/vel.nc"), # tuple — custom path
     dx          = 5000.0,
@@ -186,7 +291,7 @@ Uses coarse resolution and skips expensive datasets (velocity, dh/dt).
 - Basins: 0:27 (include basin 0 for missing Zwally data)
 - dh/dt: `NoData` (skipped)
 - Velocity: `NoData` (skipped)
-- Temperature: `FrankTemps` (default)
+- Other sources: the ice sheet's defaults (see [`ConstructorParams`](@ref))
 - Output: `wavi_input_test`
 
 # Example
